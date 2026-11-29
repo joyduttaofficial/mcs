@@ -18,20 +18,57 @@ import type {
   SiteSettings,
 } from '../src/types/store.ts';
 
-const dataDir = path.resolve(process.cwd(), 'data');
+function resolveDataDirectory(): string {
+  try {
+    const localDir = path.resolve(process.cwd(), 'data');
+    if (!fs.existsSync(localDir)) {
+      fs.mkdirSync(localDir, { recursive: true });
+    }
+    const testFile = path.resolve(localDir, '.write-test');
+    fs.writeFileSync(testFile, 'ok');
+    fs.unlinkSync(testFile);
+    return localDir;
+  } catch {
+    const tmpDir = path.resolve('/tmp', 'mcs-data');
+    if (!fs.existsSync(tmpDir)) {
+      fs.mkdirSync(tmpDir, { recursive: true });
+    }
+    return tmpDir;
+  }
+}
+
+const dataDir = resolveDataDirectory();
 export const uploadsDir = path.resolve(dataDir, 'uploads');
 
-if (!fs.existsSync(dataDir)) {
-  fs.mkdirSync(dataDir, { recursive: true });
-}
 if (!fs.existsSync(uploadsDir)) {
-  fs.mkdirSync(uploadsDir, { recursive: true });
+  try {
+    fs.mkdirSync(uploadsDir, { recursive: true });
+  } catch {
+    // fallback if uploads directory creation fails
+  }
 }
 
 const dbPath = path.resolve(dataDir, 'modern_cloth_store.db');
+const repoDbPath = path.resolve(process.cwd(), 'data', 'modern_cloth_store.db');
+if (
+  dataDir !== path.resolve(process.cwd(), 'data') &&
+  fs.existsSync(repoDbPath) &&
+  !fs.existsSync(dbPath)
+) {
+  try {
+    fs.copyFileSync(repoDbPath, dbPath);
+  } catch {
+    // Ignore copy error and allow seedDatabase() to initialize tables
+  }
+}
+
 export const db = new DatabaseSync(dbPath);
 
-db.exec('PRAGMA journal_mode = WAL;');
+try {
+  db.exec('PRAGMA journal_mode = WAL;');
+} catch {
+  // WAL mode might fail on unsupported or memory filesystems
+}
 db.exec('PRAGMA foreign_keys = ON;');
 
 db.exec(`

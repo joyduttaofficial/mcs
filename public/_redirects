@@ -1,0 +1,9 @@
+/shop           /index.html   200
+/new-arrivals   /index.html   200
+/branches       /index.html   200
+/catalogue      /index.html   200
+/about          /index.html   200
+/contact        /index.html   200
+/admin          /index.html   200
+/admin/*        /index.html   200
+/product/*      /index.html   200
