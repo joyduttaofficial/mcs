@@ -9,6 +9,7 @@ import {
   WishlistDrawer,
 } from './components/AboutContactPages';
 import { AdminDashboard } from './components/AdminDashboard';
+import { AuthAccountModal } from './components/AuthAccountModal';
 import { BranchesPage } from './components/BranchesPage';
 import { CartCheckoutDrawer } from './components/CartCheckoutDrawer';
 import { CataloguePage } from './components/CataloguePage';
@@ -17,6 +18,7 @@ import { Header, type AppRoute } from './components/Header';
 import { HomePage } from './components/HomePage';
 import { ProductDetailPage } from './components/ProductDetailPage';
 import { ShopPage } from './components/ShopPage';
+import { useAuth } from './contexts/AuthContext';
 import type {
   Branch,
   CartItem,
@@ -60,8 +62,10 @@ export default function App() {
   const [cart, setCart] = useState<CartItem[]>([]);
   const [wishlistIds, setWishlistIds] = useState<number[]>([]);
 
+  const { user, cloudWishlistIds, syncWishlistToggle } = useAuth();
   const [cartOpen, setCartOpen] = useState(false);
   const [wishlistOpen, setWishlistOpen] = useState(false);
+  const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [quickViewProduct, setQuickViewProduct] = useState<Product | null>(null);
   const [exchangePolicyOpen, setExchangePolicyOpen] = useState(false);
   const [trackOrderOpen, setTrackOrderOpen] = useState(false);
@@ -203,7 +207,15 @@ export default function App() {
     setCart((prev) => prev.filter((_, idx) => idx !== index));
   };
 
+  const effectiveWishlistIds = user ? cloudWishlistIds : wishlistIds;
+
   const handleToggleWishlist = (productId: number) => {
+    const product = products.find((p) => p.id === productId);
+    const currentlySaved = effectiveWishlistIds.includes(productId);
+    if (user && product) {
+      void syncWishlistToggle(product, currentlySaved);
+      return;
+    }
     setWishlistIds((prev) =>
       prev.includes(productId) ? prev.filter((id) => id !== productId) : [...prev, productId]
     );
@@ -253,7 +265,7 @@ export default function App() {
   }
 
   const cartCount = cart.reduce((sum, i) => sum + i.quantity, 0);
-  const wishlistProducts = products.filter((p) => wishlistIds.includes(p.id));
+  const wishlistProducts = products.filter((p) => effectiveWishlistIds.includes(p.id));
   const relatedProducts = activeProduct
     ? products
         .filter((p) => p.id !== activeProduct.id && p.category === activeProduct.category)
@@ -270,13 +282,14 @@ export default function App() {
         categories={categories}
         currentRoute={route}
         cartCount={cartCount}
-        wishlistCount={wishlistIds.length}
+        wishlistCount={effectiveWishlistIds.length}
         searchQuery={searchQuery}
         onSearchSubmit={handleSearchSubmit}
         onNavigate={(nextRoute, opts) => navigate(nextRoute, opts)}
         onOpenCart={() => setCartOpen(true)}
         onOpenWishlist={() => setWishlistOpen(true)}
         onOpenTrackOrder={() => setTrackOrderOpen(true)}
+        onOpenAccount={() => setAccountModalOpen(true)}
       />
 
       <div className="flex-1">
@@ -294,7 +307,7 @@ export default function App() {
                 categories={categories}
                 products={products}
                 reviews={reviews}
-                wishlistIds={wishlistIds}
+                wishlistIds={effectiveWishlistIds}
                 onToggleWishlist={handleToggleWishlist}
                 onNavigate={(nextRoute, opts) => navigate(nextRoute, opts)}
                 onOpenProduct={(product) => navigate('product', { product })}
@@ -312,7 +325,7 @@ export default function App() {
                 selectedCategory={route === 'new-arrivals' ? 'all' : selectedCategory}
                 searchQuery={searchQuery}
                 newArrivalsOnly={route === 'new-arrivals'}
-                wishlistIds={wishlistIds}
+                wishlistIds={effectiveWishlistIds}
                 onCategoryChange={(cat) => {
                   setSelectedCategory(cat);
                   if (route === 'new-arrivals') navigate('shop', { category: cat });
@@ -334,7 +347,7 @@ export default function App() {
                 relatedProducts={relatedProducts}
                 reviews={reviews}
                 showcaseOnlyMode={settings.showcaseOnlyMode}
-                wishlistIds={wishlistIds}
+                wishlistIds={effectiveWishlistIds}
                 onToggleWishlist={handleToggleWishlist}
                 onBackToShop={() => navigate('shop')}
                 onOpenProduct={(product) => navigate('product', { product })}
@@ -439,6 +452,13 @@ export default function App() {
       />
 
       <OrderTrackModal open={trackOrderOpen} onClose={() => setTrackOrderOpen(false)} />
+
+      <AuthAccountModal
+        open={accountModalOpen}
+        savedCount={effectiveWishlistIds.length}
+        onClose={() => setAccountModalOpen(false)}
+        onOpenAdmin={() => navigate('admin')}
+      />
     </div>
   );
 }

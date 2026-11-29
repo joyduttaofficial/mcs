@@ -1,7 +1,11 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { CheckCircle2, MessageSquarePlus, Star } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { useAuth } from '../contexts/AuthContext';
+import { db, handleFirestoreError, OperationType } from '../firebase';
 import type { CustomerReview, Product } from '../types/store';
+import { BLUEPRINT_LIMITS, clampString } from '../utils/firebaseValidation';
 import { formatShortDate } from '../utils/format';
 
 interface ReviewsSectionProps {
@@ -21,6 +25,7 @@ export function ReviewsSection({
   subtitle = 'Read genuine impressions from our valued patrons across Bangladesh or share your own experience with Modern Cloth Store.',
   onReviewSubmitted,
 }: ReviewsSectionProps) {
+  const { user, profile } = useAuth();
   const [formOpen, setFormOpen] = useState(false);
   const [customerName, setCustomerName] = useState('');
   const [customerCity, setCustomerCity] = useState('Jashore');
@@ -33,6 +38,12 @@ export function ReviewsSection({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [submittedNotice, setSubmittedNotice] = useState(false);
+
+  useEffect(() => {
+    if (user && !customerName) {
+      setCustomerName(profile?.displayName || user.displayName || '');
+    }
+  }, [user, profile, customerName]);
 
   const visibleReviews = fixedProductId
     ? reviews.filter((r) => r.productId === fixedProductId || r.productId === null)
@@ -67,6 +78,35 @@ export function ReviewsSection({
       if (!res.ok) {
         setError(data.error || 'Could not submit review.');
       } else {
+        if (user && user.emailVerified) {
+          const reviewDocId = `rev_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          const reviewPath = `reviews/${reviewDocId}`;
+          try {
+            const payload: Record<string, unknown> = {
+              authorId: user.uid,
+              customerName: clampString(customerName, BLUEPRINT_LIMITS.review.customerNameMax),
+              customerCity:
+                clampString(customerCity || 'Jashore', BLUEPRINT_LIMITS.review.customerCityMax) ||
+                'Jashore',
+              productName: clampString(
+                data.productName || 'General Showroom Experience',
+                BLUEPRINT_LIMITS.review.productNameMax
+              ),
+              rating: Math.min(5, Math.max(1, Math.round(Number(rating || 5)))),
+              title: clampString(title, BLUEPRINT_LIMITS.review.titleMax),
+              comment: clampString(comment, BLUEPRINT_LIMITS.review.commentMax),
+              isPublished: true,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            };
+            if (pid && Number.isInteger(pid) && pid >= 0) {
+              payload.productId = pid;
+            }
+            await setDoc(doc(db, 'reviews', reviewDocId), payload);
+          } catch (fsErr) {
+            handleFirestoreError(fsErr, OperationType.CREATE, reviewPath);
+          }
+        }
         onReviewSubmitted(data);
         setCustomerName('');
         setTitle('');

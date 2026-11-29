@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { motion } from 'motion/react';
 import {
   Award,
@@ -22,6 +22,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
 import type {
   CustomerReview,
   LeadershipMember,
@@ -689,6 +690,7 @@ export function ContactPage({
   reviews: CustomerReview[];
   onReviewSubmitted: (review: CustomerReview) => void;
 }) {
+  const { user, profile, privateContact, logInquiryToFirestore } = useAuth();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
@@ -700,6 +702,14 @@ export function ContactPage({
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState('');
 
+  useEffect(() => {
+    if (user) {
+      setName((prev) => prev || profile?.displayName || user.displayName || '');
+      setEmail((prev) => prev || privateContact?.email || user.email || '');
+      setPhone((prev) => prev || privateContact?.phone || '');
+    }
+  }, [user, profile, privateContact]);
+
   const whatsappDigits = (settings.whatsappPhone || '+8801753503305').replace(/\D+/g, '');
   const mapsUrl = `https://maps.google.com/?q=${encodeURIComponent(
     settings.hqAddress || 'Haj Mohammed Mohosin Road, Jashore 7400, Bangladesh'
@@ -709,6 +719,7 @@ export function ContactPage({
     e.preventDefault();
     setSubmitting(true);
     setError('');
+    const computedSubject = initialSubject ? `${inquiryType} — ${initialSubject}` : inquiryType;
     try {
       const res = await fetch('/api/inquiries', {
         method: 'POST',
@@ -717,7 +728,7 @@ export function ContactPage({
           name,
           email,
           phone,
-          subject: initialSubject ? `${inquiryType} — ${initialSubject}` : inquiryType,
+          subject: computedSubject,
           message,
         }),
       });
@@ -725,6 +736,13 @@ export function ContactPage({
       if (!res.ok) {
         setError(data.error || 'Could not send message.');
       } else {
+        if (user) {
+          void logInquiryToFirestore({
+            subject: computedSubject,
+            message,
+            preferredBranch: settings.hqAddress,
+          });
+        }
         setSubmitted(true);
         setName('');
         setEmail('');
