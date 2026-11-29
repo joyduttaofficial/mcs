@@ -1,0 +1,51 @@
+[build]
+  command = "bun run build"
+  publish = "dist"
+
+[server]
+  size = "small"
+
+[[redirects]]
+  from = "/shop"
+  to = "/index.html"
+  status = 200
+
+[[redirects]]
+  from = "/new-arrivals"
+  to = "/index.html"
+  status = 200
+
+[[redirects]]
+  from = "/branches"
+  to = "/index.html"
+  status = 200
+
+[[redirects]]
+  from = "/catalogue"
+  to = "/index.html"
+  status = 200
+
+[[redirects]]
+  from = "/about"
+  to = "/index.html"
+  status = 200
+
+[[redirects]]
+  from = "/contact"
+  to = "/index.html"
+  status = 200
+
+[[redirects]]
+  from = "/admin"
+  to = "/index.html"
+  status = 200
+
+[[redirects]]
+  from = "/admin/*"
+  to = "/index.html"
+  status = 200
+
+[[redirects]]
+  from = "/product/*"
+  to = "/index.html"
+  status = 200
