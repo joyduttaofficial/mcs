@@ -49,7 +49,7 @@ import type { OrderStatus, ProductCategory, SiteSettings } from './src/types/sto
 
 dotenv.config();
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT || 3000);
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const SESSION_TTL_MS = 1000 * 60 * 60 * 12;
 
@@ -918,6 +918,9 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
+    app.use('/api/*', (_req, res) => {
+      res.status(404).json({ error: 'API route not found.' });
+    });
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       res.sendFile(path.resolve(distDir, 'index.html'));

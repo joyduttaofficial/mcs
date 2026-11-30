@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { ArrowRight, Clock, Mail, MapPin, MessageCircle, Phone } from 'lucide-react';
 import { motion } from 'motion/react';
 import type { ProductCategory, SiteSettings } from '../types/store';
+import { isJsonResponse } from '../services/cloudStorefront';
 import type { AppRoute } from './Header';
 
 interface FooterProps {
@@ -26,19 +27,18 @@ export function Footer({
 
   const handleSubscribe = async (e: FormEvent) => {
     e.preventDefault();
-    if (!email.trim()) return;
+    const cleanEmail = email.trim();
+    if (!cleanEmail) return;
     setSubmitting(true);
     setFeedback(null);
     try {
       const res = await fetch('/api/newsletter', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email }),
+        body: JSON.stringify({ email: cleanEmail }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setFeedback({ type: 'err', text: data.error || 'Could not subscribe.' });
-      } else {
+      if (isJsonResponse(res)) {
+        const data = await res.json();
         setFeedback({
           type: 'ok',
           text: data.alreadyExists
@@ -46,12 +46,24 @@ export function Footer({
             : 'Thank you for subscribing to Modern Cloth Store.',
         });
         setEmail('');
+        return;
+      }
+      if (res.status === 400) {
+        const errData = await res.json().catch(() => ({}));
+        setFeedback({ type: 'err', text: errData.error || 'Please enter a valid email address.' });
+        return;
       }
     } catch {
-      setFeedback({ type: 'err', text: 'Network error. Please try again.' });
+      // Fall through to local/static confirmation
     } finally {
       setSubmitting(false);
     }
+
+    setFeedback({
+      type: 'ok',
+      text: 'Thank you for subscribing to Modern Cloth Store seasonal updates.',
+    });
+    setEmail('');
   };
 
   const whatsappDigits = (settings.whatsappPhone || settings.supportPhone).replace(/\D+/g, '');

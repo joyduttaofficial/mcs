@@ -291,6 +291,173 @@
         }
       },
       "required": ["uid", "email", "role", "createdAt"]
+    },
+    "StorefrontSettings": {
+      "title": "StorefrontSettings",
+      "description": "Global brand settings, copy, and website photo URLs managed by Super Admin.",
+      "type": "object",
+      "properties": {
+        "brandName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "tagline": { "type": "string", "maxLength": 300 },
+        "logoUrl": { "type": "string", "maxLength": 110000 },
+        "logoHeightPx": { "type": "integer" },
+        "showcaseOnlyMode": { "type": "boolean" },
+        "heroHeadline": { "type": "string", "maxLength": 240 },
+        "heroSubtitle": { "type": "string", "maxLength": 600 },
+        "heroCtaText": { "type": "string", "maxLength": 80 },
+        "heroImageUrl": { "type": "string", "maxLength": 110000 },
+        "serviceHighlights": { "type": "array", "maxItems": 10 },
+        "collections": { "type": "array", "maxItems": 12 },
+        "saleSectionTitle": { "type": "string", "maxLength": 160 },
+        "saleHeadline": { "type": "string", "maxLength": 240 },
+        "saleDescription": { "type": "string", "maxLength": 1000 },
+        "saleCtaText": { "type": "string", "maxLength": 80 },
+        "salePromoCode": { "type": "string", "maxLength": 40 },
+        "saleImageUrl": { "type": "string", "maxLength": 110000 },
+        "aboutHeroImageUrl": { "type": "string", "maxLength": 110000 },
+        "shopBannerImageUrl": { "type": "string", "maxLength": 110000 },
+        "contactHeroImageUrl": { "type": "string", "maxLength": 110000 },
+        "footerPromoTitle": { "type": "string", "maxLength": 160 },
+        "footerPromoImageUrl": { "type": "string", "maxLength": 110000 },
+        "aboutHeroHeadline": { "type": "string", "maxLength": 300 },
+        "aboutHeroSubheadline": { "type": "string", "maxLength": 600 },
+        "aboutStoryTitle": { "type": "string", "maxLength": 200 },
+        "aboutStoryParagraphs": { "type": "array", "maxItems": 20 },
+        "aboutCopy": { "type": "string", "maxLength": 2000 },
+        "historyHeadline": { "type": "string", "maxLength": 240 },
+        "historyIntro": { "type": "string", "maxLength": 600 },
+        "milestones": { "type": "array", "maxItems": 20 },
+        "leadershipTeam": { "type": "array", "maxItems": 20 },
+        "whyChooseUs": { "type": "array", "maxItems": 12 },
+        "aboutStats": { "type": "array", "maxItems": 10 },
+        "tailoringSteps": { "type": "array", "maxItems": 12 },
+        "hqAddress": { "type": "string", "maxLength": 300 },
+        "supportPhone": { "type": "string", "maxLength": 60 },
+        "whatsappPhone": { "type": "string", "maxLength": 60 },
+        "showroomHours": { "type": "string", "maxLength": 160 },
+        "contactEmail": { "type": "string", "maxLength": 160 },
+        "copyrightText": { "type": "string", "maxLength": 200 },
+        "exchangePolicyText": { "type": "string", "maxLength": 1000 },
+        "isPublished": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "brandName",
+        "logoHeightPx",
+        "showcaseOnlyMode",
+        "isPublished",
+        "updatedAt"
+      ]
+    },
+    "SiteCategory": {
+      "title": "SiteCategory",
+      "description": "Published storefront product category managed in Cloud Firestore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "slug": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-z0-9\\-]+$" },
+        "subtitle": { "type": "string", "maxLength": 240 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "imageUrl": { "type": "string", "maxLength": 260000 },
+        "displayOrder": { "type": "integer" },
+        "isPublished": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "slug", "displayOrder", "isPublished", "updatedAt"]
+    },
+    "SiteProduct": {
+      "title": "SiteProduct",
+      "description": "Published storefront garment or fabric item managed in Cloud Firestore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "subtitle": { "type": "string", "maxLength": 240 },
+        "slug": { "type": "string", "minLength": 1, "maxLength": 160, "pattern": "^[a-z0-9\\-]+$" },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "price": { "type": "number" },
+        "discountPrice": { "type": ["number", "null"] },
+        "stock": { "type": "integer" },
+        "fabricType": { "type": "string", "maxLength": 160 },
+        "sizes": { "type": "array", "maxItems": 20 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "imageUrl": { "type": "string", "maxLength": 260000 },
+        "artworkKey": { "type": "string", "maxLength": 80 },
+        "isFeatured": { "type": "boolean" },
+        "isNewArrival": { "type": "boolean" },
+        "isPublished": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "name",
+        "slug",
+        "sku",
+        "category",
+        "price",
+        "stock",
+        "sizes",
+        "isFeatured",
+        "isNewArrival",
+        "isPublished",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SiteBranch": {
+      "title": "SiteBranch",
+      "description": "Showroom branch location managed in Cloud Firestore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "city": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "address": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "phone": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "hours": { "type": "string", "maxLength": 160 },
+        "mapsUrl": { "type": "string", "maxLength": 500 },
+        "hasTailoring": { "type": "boolean" },
+        "isFlagship": { "type": "boolean" },
+        "isPublished": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "city", "address", "phone", "hasTailoring", "isFlagship", "isPublished", "updatedAt"]
+    },
+    "SiteCatalogueItem": {
+      "title": "SiteCatalogueItem",
+      "description": "Fabric lookbook swatch managed in Cloud Firestore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "code": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "category": { "type": "string", "enum": ["suiting", "shirting"] },
+        "season": { "type": "string", "maxLength": 120 },
+        "composition": { "type": "string", "maxLength": 200 },
+        "weightGsm": { "type": "string", "maxLength": 60 },
+        "colorHex": { "type": "string", "maxLength": 30 },
+        "patternType": {
+          "type": "string",
+          "enum": ["solid", "pinstripe", "herringbone", "check", "twill", "oxford"]
+        },
+        "pricePerMeter": { "type": "number" },
+        "description": { "type": "string", "maxLength": 1500 },
+        "imageUrl": { "type": "string", "maxLength": 260000 },
+        "isPublished": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "title",
+        "code",
+        "category",
+        "pricePerMeter",
+        "isPublished",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -317,6 +484,26 @@
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminRole" },
       "description": "Trusted admin role registry."
+    },
+    "/storefront/{docId}": {
+      "schema": { "$ref": "#/entities/StorefrontSettings" },
+      "description": "Public storefront global settings and photos document (settings)."
+    },
+    "/site_categories/{catId}": {
+      "schema": { "$ref": "#/entities/SiteCategory" },
+      "description": "Published product categories synced for static and live deployments."
+    },
+    "/site_products/{prodId}": {
+      "schema": { "$ref": "#/entities/SiteProduct" },
+      "description": "Published product catalog synced for static and live deployments."
+    },
+    "/site_branches/{branchId}": {
+      "schema": { "$ref": "#/entities/SiteBranch" },
+      "description": "Published showroom branch locations."
+    },
+    "/site_catalogue/{itemId}": {
+      "schema": { "$ref": "#/entities/SiteCatalogueItem" },
+      "description": "Published digital lookbook fabric swatches."
     }
   }
 }

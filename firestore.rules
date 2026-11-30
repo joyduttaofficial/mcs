@@ -211,6 +211,319 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidStorefrontSettingsKeys(data) {
+      return data.keys().hasAll([
+          'brandName',
+          'logoHeightPx',
+          'showcaseOnlyMode',
+          'isPublished',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'brandName',
+          'tagline',
+          'logoUrl',
+          'logoHeightPx',
+          'showcaseOnlyMode',
+          'heroHeadline',
+          'heroSubtitle',
+          'heroCtaText',
+          'heroImageUrl',
+          'serviceHighlights',
+          'collections',
+          'saleSectionTitle',
+          'saleHeadline',
+          'saleDescription',
+          'saleCtaText',
+          'salePromoCode',
+          'saleImageUrl',
+          'aboutHeroImageUrl',
+          'shopBannerImageUrl',
+          'contactHeroImageUrl',
+          'footerPromoTitle',
+          'footerPromoImageUrl',
+          'aboutHeroHeadline',
+          'aboutHeroSubheadline',
+          'aboutStoryTitle',
+          'aboutStoryParagraphs',
+          'aboutCopy',
+          'historyHeadline',
+          'historyIntro',
+          'milestones',
+          'leadershipTeam',
+          'whyChooseUs',
+          'aboutStats',
+          'tailoringSteps',
+          'hqAddress',
+          'supportPhone',
+          'whatsappPhone',
+          'showroomHours',
+          'contactEmail',
+          'copyrightText',
+          'exchangePolicyText',
+          'isPublished',
+          'updatedAt'
+        ]);
+    }
+
+    function isValidStorefrontSettingsCore(data) {
+      return data.brandName is string
+        && data.brandName.size() >= 1
+        && data.brandName.size() <= 120
+        && (!('tagline' in data) || (data.tagline is string && data.tagline.size() <= 300))
+        && (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 110000))
+        && data.logoHeightPx is int
+        && data.logoHeightPx >= 24
+        && data.logoHeightPx <= 120
+        && data.showcaseOnlyMode is bool
+        && (!('heroHeadline' in data) || (data.heroHeadline is string && data.heroHeadline.size() <= 240))
+        && (!('heroSubtitle' in data) || (data.heroSubtitle is string && data.heroSubtitle.size() <= 600))
+        && (!('heroCtaText' in data) || (data.heroCtaText is string && data.heroCtaText.size() <= 80))
+        && (!('heroImageUrl' in data) || (data.heroImageUrl is string && data.heroImageUrl.size() <= 110000))
+        && (!('saleSectionTitle' in data) || (data.saleSectionTitle is string && data.saleSectionTitle.size() <= 160))
+        && (!('saleHeadline' in data) || (data.saleHeadline is string && data.saleHeadline.size() <= 240))
+        && (!('saleDescription' in data) || (data.saleDescription is string && data.saleDescription.size() <= 1000))
+        && (!('saleCtaText' in data) || (data.saleCtaText is string && data.saleCtaText.size() <= 80))
+        && (!('salePromoCode' in data) || (data.salePromoCode is string && data.salePromoCode.size() <= 40))
+        && (!('saleImageUrl' in data) || (data.saleImageUrl is string && data.saleImageUrl.size() <= 110000))
+        && (!('aboutHeroImageUrl' in data) || (data.aboutHeroImageUrl is string && data.aboutHeroImageUrl.size() <= 110000))
+        && (!('shopBannerImageUrl' in data) || (data.shopBannerImageUrl is string && data.shopBannerImageUrl.size() <= 110000))
+        && (!('contactHeroImageUrl' in data) || (data.contactHeroImageUrl is string && data.contactHeroImageUrl.size() <= 110000))
+        && (!('footerPromoTitle' in data) || (data.footerPromoTitle is string && data.footerPromoTitle.size() <= 160))
+        && (!('footerPromoImageUrl' in data) || (data.footerPromoImageUrl is string && data.footerPromoImageUrl.size() <= 110000))
+        && data.isPublished is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStorefrontSettingsEditorial(data) {
+      return (!('serviceHighlights' in data) || (data.serviceHighlights is list && data.serviceHighlights.size() <= 10 && (data.serviceHighlights.size() == 0 || data.serviceHighlights[0] is map)))
+        && (!('collections' in data) || (data.collections is list && data.collections.size() <= 12 && (data.collections.size() == 0 || data.collections[0] is map)))
+        && (!('aboutHeroHeadline' in data) || (data.aboutHeroHeadline is string && data.aboutHeroHeadline.size() <= 300))
+        && (!('aboutHeroSubheadline' in data) || (data.aboutHeroSubheadline is string && data.aboutHeroSubheadline.size() <= 600))
+        && (!('aboutStoryTitle' in data) || (data.aboutStoryTitle is string && data.aboutStoryTitle.size() <= 200))
+        && (!('aboutStoryParagraphs' in data) || (data.aboutStoryParagraphs is list && data.aboutStoryParagraphs.size() <= 20 && (data.aboutStoryParagraphs.size() == 0 || data.aboutStoryParagraphs[0] is string)))
+        && (!('aboutCopy' in data) || (data.aboutCopy is string && data.aboutCopy.size() <= 2000))
+        && (!('historyHeadline' in data) || (data.historyHeadline is string && data.historyHeadline.size() <= 240))
+        && (!('historyIntro' in data) || (data.historyIntro is string && data.historyIntro.size() <= 600))
+        && (!('milestones' in data) || (data.milestones is list && data.milestones.size() <= 20 && (data.milestones.size() == 0 || data.milestones[0] is map)))
+        && (!('leadershipTeam' in data) || (data.leadershipTeam is list && data.leadershipTeam.size() <= 20 && (data.leadershipTeam.size() == 0 || data.leadershipTeam[0] is map)))
+        && (!('whyChooseUs' in data) || (data.whyChooseUs is list && data.whyChooseUs.size() <= 12 && (data.whyChooseUs.size() == 0 || data.whyChooseUs[0] is map)))
+        && (!('aboutStats' in data) || (data.aboutStats is list && data.aboutStats.size() <= 10 && (data.aboutStats.size() == 0 || data.aboutStats[0] is map)))
+        && (!('tailoringSteps' in data) || (data.tailoringSteps is list && data.tailoringSteps.size() <= 12 && (data.tailoringSteps.size() == 0 || data.tailoringSteps[0] is map)))
+        && (!('hqAddress' in data) || (data.hqAddress is string && data.hqAddress.size() <= 300))
+        && (!('supportPhone' in data) || (data.supportPhone is string && data.supportPhone.size() <= 60))
+        && (!('whatsappPhone' in data) || (data.whatsappPhone is string && data.whatsappPhone.size() <= 60))
+        && (!('showroomHours' in data) || (data.showroomHours is string && data.showroomHours.size() <= 160))
+        && (!('contactEmail' in data) || (data.contactEmail is string && data.contactEmail.size() <= 160))
+        && (!('copyrightText' in data) || (data.copyrightText is string && data.copyrightText.size() <= 200))
+        && (!('exchangePolicyText' in data) || (data.exchangePolicyText is string && data.exchangePolicyText.size() <= 1000));
+    }
+
+    function isValidSiteCategory(data) {
+      return data.keys().hasAll([
+          'id',
+          'name',
+          'slug',
+          'displayOrder',
+          'isPublished',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'name',
+          'slug',
+          'subtitle',
+          'description',
+          'imageUrl',
+          'displayOrder',
+          'isPublished',
+          'updatedAt'
+        ])
+        && data.id is int
+        && data.id >= 1
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 120
+        && data.slug is string
+        && data.slug.size() >= 1
+        && data.slug.size() <= 80
+        && data.slug.matches('^[a-z0-9\\-]+$')
+        && (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 240))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 1000))
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 260000))
+        && data.displayOrder is int
+        && data.isPublished is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSiteProduct(data) {
+      return data.keys().hasAll([
+          'id',
+          'name',
+          'slug',
+          'sku',
+          'category',
+          'price',
+          'stock',
+          'sizes',
+          'isFeatured',
+          'isNewArrival',
+          'isPublished',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'name',
+          'subtitle',
+          'slug',
+          'sku',
+          'category',
+          'price',
+          'discountPrice',
+          'stock',
+          'fabricType',
+          'sizes',
+          'description',
+          'imageUrl',
+          'artworkKey',
+          'isFeatured',
+          'isNewArrival',
+          'isPublished',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is int
+        && data.id >= 1
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 160
+        && (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 240))
+        && data.slug is string
+        && data.slug.size() >= 1
+        && data.slug.size() <= 160
+        && data.slug.matches('^[a-z0-9\\-]+$')
+        && data.sku is string
+        && data.sku.size() >= 1
+        && data.sku.size() <= 60
+        && data.category is string
+        && data.category.size() >= 1
+        && data.category.size() <= 80
+        && (data.price is int || data.price is float)
+        && data.price >= 0
+        && (!('discountPrice' in data) || data.discountPrice == null || ((data.discountPrice is int || data.discountPrice is float) && data.discountPrice >= 0))
+        && data.stock is int
+        && data.stock >= 0
+        && (!('fabricType' in data) || (data.fabricType is string && data.fabricType.size() <= 160))
+        && data.sizes is list
+        && data.sizes.size() <= 20
+        && (data.sizes.size() == 0 || data.sizes[0] is string)
+        && (!('description' in data) || (data.description is string && data.description.size() <= 2000))
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 260000))
+        && (!('artworkKey' in data) || (data.artworkKey is string && data.artworkKey.size() <= 80))
+        && data.isFeatured is bool
+        && data.isNewArrival is bool
+        && data.isPublished is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSiteBranch(data) {
+      return data.keys().hasAll([
+          'id',
+          'name',
+          'city',
+          'address',
+          'phone',
+          'hasTailoring',
+          'isFlagship',
+          'isPublished',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'name',
+          'city',
+          'address',
+          'phone',
+          'hours',
+          'mapsUrl',
+          'hasTailoring',
+          'isFlagship',
+          'isPublished',
+          'updatedAt'
+        ])
+        && data.id is int
+        && data.id >= 1
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 160
+        && data.city is string
+        && data.city.size() >= 1
+        && data.city.size() <= 80
+        && data.address is string
+        && data.address.size() >= 1
+        && data.address.size() <= 300
+        && data.phone is string
+        && data.phone.size() >= 1
+        && data.phone.size() <= 60
+        && (!('hours' in data) || (data.hours is string && data.hours.size() <= 160))
+        && (!('mapsUrl' in data) || (data.mapsUrl is string && data.mapsUrl.size() <= 500))
+        && data.hasTailoring is bool
+        && data.isFlagship is bool
+        && data.isPublished is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSiteCatalogueItem(data) {
+      return data.keys().hasAll([
+          'id',
+          'title',
+          'code',
+          'category',
+          'pricePerMeter',
+          'isPublished',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'title',
+          'code',
+          'category',
+          'season',
+          'composition',
+          'weightGsm',
+          'colorHex',
+          'patternType',
+          'pricePerMeter',
+          'description',
+          'imageUrl',
+          'isPublished',
+          'updatedAt'
+        ])
+        && data.id is int
+        && data.id >= 1
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 160
+        && data.code is string
+        && data.code.size() >= 1
+        && data.code.size() <= 60
+        && data.category is string
+        && data.category in ['suiting', 'shirting']
+        && (!('season' in data) || (data.season is string && data.season.size() <= 120))
+        && (!('composition' in data) || (data.composition is string && data.composition.size() <= 200))
+        && (!('weightGsm' in data) || (data.weightGsm is string && data.weightGsm.size() <= 60))
+        && (!('colorHex' in data) || (data.colorHex is string && data.colorHex.size() <= 30))
+        && (!('patternType' in data) || (data.patternType in ['solid', 'pinstripe', 'herringbone', 'check', 'twill', 'oxford']))
+        && (data.pricePerMeter is int || data.pricePerMeter is float)
+        && data.pricePerMeter >= 0
+        && (!('description' in data) || (data.description is string && data.description.size() <= 1500))
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 260000))
+        && data.isPublished is bool
+        && data.updatedAt is timestamp;
+    }
+
     // ---------------------------------------------------------
     // Collection Rules
     // ---------------------------------------------------------
@@ -223,6 +536,191 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isValidId(adminId) && isBootstrappedAdmin();
+    }
+
+    match /storefront/{docId} {
+      allow get: if isValidId(docId)
+        && docId == 'settings'
+        && (existing().isPublished == true || isAdmin());
+      allow list: if false;
+      allow create: if isValidId(docId)
+        && docId == 'settings'
+        && isAdmin()
+        && isValidStorefrontSettingsKeys(incoming())
+        && isValidStorefrontSettingsCore(incoming())
+        && isValidStorefrontSettingsEditorial(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(docId)
+        && docId == 'settings'
+        && isAdmin()
+        && isValidStorefrontSettingsKeys(incoming())
+        && isValidStorefrontSettingsCore(incoming())
+        && isValidStorefrontSettingsEditorial(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'brandName',
+          'tagline',
+          'logoUrl',
+          'logoHeightPx',
+          'showcaseOnlyMode',
+          'heroHeadline',
+          'heroSubtitle',
+          'heroCtaText',
+          'heroImageUrl',
+          'serviceHighlights',
+          'collections',
+          'saleSectionTitle',
+          'saleHeadline',
+          'saleDescription',
+          'saleCtaText',
+          'salePromoCode',
+          'saleImageUrl',
+          'aboutHeroImageUrl',
+          'shopBannerImageUrl',
+          'contactHeroImageUrl',
+          'footerPromoTitle',
+          'footerPromoImageUrl',
+          'aboutHeroHeadline',
+          'aboutHeroSubheadline',
+          'aboutStoryTitle',
+          'aboutStoryParagraphs',
+          'aboutCopy',
+          'historyHeadline',
+          'historyIntro',
+          'milestones',
+          'leadershipTeam',
+          'whyChooseUs',
+          'aboutStats',
+          'tailoringSteps',
+          'hqAddress',
+          'supportPhone',
+          'whatsappPhone',
+          'showroomHours',
+          'contactEmail',
+          'copyrightText',
+          'exchangePolicyText',
+          'isPublished',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /site_categories/{catId} {
+      allow get: if isValidId(catId) && (existing().isPublished == true || isAdmin());
+      allow list: if existing().isPublished == true || isBootstrappedAdmin();
+      allow create: if isValidId(catId)
+        && isAdmin()
+        && isValidSiteCategory(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(catId)
+        && isAdmin()
+        && isValidSiteCategory(incoming())
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'slug',
+          'subtitle',
+          'description',
+          'imageUrl',
+          'displayOrder',
+          'isPublished',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(catId) && isAdmin();
+    }
+
+    match /site_products/{prodId} {
+      allow get: if isValidId(prodId) && (existing().isPublished == true || isAdmin());
+      allow list: if existing().isPublished == true || isBootstrappedAdmin();
+      allow create: if isValidId(prodId)
+        && isAdmin()
+        && isValidSiteProduct(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(prodId)
+        && isAdmin()
+        && isValidSiteProduct(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'subtitle',
+          'slug',
+          'sku',
+          'category',
+          'price',
+          'discountPrice',
+          'stock',
+          'fabricType',
+          'sizes',
+          'description',
+          'imageUrl',
+          'artworkKey',
+          'isFeatured',
+          'isNewArrival',
+          'isPublished',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(prodId) && isAdmin();
+    }
+
+    match /site_branches/{branchId} {
+      allow get: if isValidId(branchId) && (existing().isPublished == true || isAdmin());
+      allow list: if existing().isPublished == true || isBootstrappedAdmin();
+      allow create: if isValidId(branchId)
+        && isAdmin()
+        && isValidSiteBranch(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(branchId)
+        && isAdmin()
+        && isValidSiteBranch(incoming())
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'city',
+          'address',
+          'phone',
+          'hours',
+          'mapsUrl',
+          'hasTailoring',
+          'isFlagship',
+          'isPublished',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(branchId) && isAdmin();
+    }
+
+    match /site_catalogue/{itemId} {
+      allow get: if isValidId(itemId) && (existing().isPublished == true || isAdmin());
+      allow list: if existing().isPublished == true || isBootstrappedAdmin();
+      allow create: if isValidId(itemId)
+        && isAdmin()
+        && isValidSiteCatalogueItem(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(itemId)
+        && isAdmin()
+        && isValidSiteCatalogueItem(incoming())
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title',
+          'code',
+          'category',
+          'season',
+          'composition',
+          'weightGsm',
+          'colorHex',
+          'patternType',
+          'pricePerMeter',
+          'description',
+          'imageUrl',
+          'isPublished',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(itemId) && isAdmin();
     }
 
     match /users/{userId} {

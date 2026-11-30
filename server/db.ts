@@ -18,12 +18,19 @@ import type {
   SiteSettings,
 } from '../src/types/store.ts';
 
-const dataDir = path.resolve(process.cwd(), 'data');
+let dataDir = path.resolve(process.cwd(), 'data');
+try {
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true });
+  }
+} catch {
+  dataDir = path.resolve('/tmp', 'mcs-data');
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true });
+  }
+}
 export const uploadsDir = path.resolve(dataDir, 'uploads');
 
-if (!fs.existsSync(dataDir)) {
-  fs.mkdirSync(dataDir, { recursive: true });
-}
 if (!fs.existsSync(uploadsDir)) {
   fs.mkdirSync(uploadsDir, { recursive: true });
 }

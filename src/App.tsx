@@ -19,6 +19,15 @@ import { HomePage } from './components/HomePage';
 import { ProductDetailPage } from './components/ProductDetailPage';
 import { ShopPage } from './components/ShopPage';
 import { useAuth } from './contexts/AuthContext';
+import {
+  DEFAULT_BRANCHES,
+  DEFAULT_CATALOGUE,
+  DEFAULT_CATEGORIES,
+  DEFAULT_PRODUCTS,
+  DEFAULT_REVIEWS,
+  DEFAULT_STOREFRONT_SETTINGS,
+} from './data/defaultStorefront';
+import { isJsonResponse, loadCloudStorefront } from './services/cloudStorefront';
 import type {
   Branch,
   CartItem,
@@ -57,7 +66,6 @@ export default function App() {
   const [branches, setBranches] = useState<Branch[]>([]);
   const [catalogue, setCatalogue] = useState<CatalogueItem[]>([]);
   const [reviews, setReviews] = useState<CustomerReview[]>([]);
-  const [loadError, setLoadError] = useState<string>('');
 
   const [cart, setCart] = useState<CartItem[]>([]);
   const [wishlistIds, setWishlistIds] = useState<number[]>([]);
@@ -70,42 +78,86 @@ export default function App() {
   const [exchangePolicyOpen, setExchangePolicyOpen] = useState(false);
   const [trackOrderOpen, setTrackOrderOpen] = useState(false);
 
-  const loadStorefront = useCallback(async () => {
-    try {
-      const res = await fetch('/api/storefront');
-      if (!res.ok) throw new Error('Failed to load storefront data.');
-      const data = await res.json();
+  const applyStorefrontData = useCallback(
+    (data: {
+      settings: SiteSettings;
+      categories: CategoryItem[];
+      products: Product[];
+      branches: Branch[];
+      catalogue: CatalogueItem[];
+      reviews: CustomerReview[];
+    }) => {
       setSettings(data.settings);
-      setCategories(data.categories || []);
-      setProducts(data.products || []);
-      setBranches(data.branches || []);
-      setCatalogue(data.catalogue || []);
-      setReviews(data.reviews || []);
-      setLoadError('');
+      setCategories(data.categories);
+      setProducts(data.products);
+      setBranches(data.branches);
+      setCatalogue(data.catalogue);
+      setReviews(data.reviews);
 
       if (window.location.pathname.startsWith('/product/')) {
-        const slug = window.location.pathname.replace('/product/', '').trim();
-        const found = (data.products as Product[]).find(
+        const slug = decodeURIComponent(window.location.pathname.replace('/product/', '').trim());
+        const found = data.products.find(
           (p) => p.slug === slug || String(p.id) === slug
         );
         if (found) setActiveProduct(found);
       }
+    },
+    []
+  );
+
+  const loadStorefront = useCallback(async () => {
+    try {
+      const res = await fetch('/api/storefront', { cache: 'no-store' });
+      if (isJsonResponse(res)) {
+        const data = await res.json();
+        if (data && data.settings) {
+          applyStorefrontData({
+            settings: data.settings,
+            categories: data.categories || [],
+            products: data.products || [],
+            branches: data.branches || [],
+            catalogue: data.catalogue || [],
+            reviews: data.reviews || [],
+          });
+          return;
+        }
+      }
     } catch {
-      setLoadError('Unable to reach Modern Cloth Store server. Please refresh.');
+      // Express server unavailable (e.g. static Vercel hosting) -> fall through to Cloud Firestore
     }
-  }, []);
+
+    try {
+      const cloud = await loadCloudStorefront();
+      applyStorefrontData(cloud);
+    } catch {
+      applyStorefrontData({
+        settings: DEFAULT_STOREFRONT_SETTINGS,
+        categories: DEFAULT_CATEGORIES,
+        products: DEFAULT_PRODUCTS,
+        branches: DEFAULT_BRANCHES,
+        catalogue: DEFAULT_CATALOGUE,
+        reviews: DEFAULT_REVIEWS,
+      });
+    }
+  }, [applyStorefrontData]);
 
   useEffect(() => {
-    loadStorefront();
+    void loadStorefront();
   }, [loadStorefront]);
 
   useEffect(() => {
     const onPopState = () => {
-      setRoute(parsePathToRoute(window.location.pathname));
+      const next = parsePathToRoute(window.location.pathname);
+      setRoute(next);
+      if (next === 'product' && window.location.pathname.startsWith('/product/')) {
+        const slug = decodeURIComponent(window.location.pathname.replace('/product/', '').trim());
+        const found = products.find((p) => p.slug === slug || String(p.id) === slug);
+        if (found) setActiveProduct(found);
+      }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [products]);
 
   const navigate = (
     nextRoute: AppRoute,
@@ -231,24 +283,6 @@ export default function App() {
         onExitAdmin={() => navigate('home')}
         onStorefrontDataChanged={loadStorefront}
       />
-    );
-  }
-
-  if (loadError) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-white p-6 text-center">
-        <div className="max-w-md space-y-4">
-          <h1 className="font-serif text-2xl font-semibold text-[#1E1E24]">Modern Cloth Store</h1>
-          <p className="text-sm text-[#6C757D]">{loadError}</p>
-          <button
-            type="button"
-            onClick={loadStorefront}
-            className="px-6 py-2.5 bg-[#8B1E24] text-white text-xs font-bold uppercase tracking-wider"
-          >
-            Retry
-          </button>
-        </div>
-      </div>
     );
   }
 

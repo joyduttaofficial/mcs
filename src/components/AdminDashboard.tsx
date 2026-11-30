@@ -22,11 +22,29 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
+import {
+  type CloudCustomerReview,
+  compressDataUrlForFirestore,
+  deleteCloudBranch,
+  deleteCloudCatalogueItem,
+  deleteCloudCategory,
+  deleteCloudProduct,
+  deleteCloudReview,
+  isJsonResponse,
+  loadAllCloudReviewsForAdmin,
+  loadCloudStorefront,
+  moderateCloudReview,
+  saveCloudBranch,
+  saveCloudCatalogueItem,
+  saveCloudCategory,
+  saveCloudProduct,
+  saveCloudSettings,
+} from '../services/cloudStorefront';
 import type {
   Branch,
   CatalogueItem,
   CategoryItem,
-  CustomerReview,
   DashboardMetrics,
   Inquiry,
   LeadershipMember,
@@ -67,6 +85,14 @@ export function AdminDashboard({
   onExitAdmin,
   onStorefrontDataChanged,
 }: AdminDashboardProps) {
+  const {
+    user: firebaseUser,
+    isAdmin: isCloudAdmin,
+    loading: authLoading,
+    signInWithGoogle,
+    signOutUser,
+  } = useAuth();
+  const [backendMode, setBackendMode] = useState<'detecting' | 'express' | 'cloud'>('detecting');
   const [token, setToken] = useState<string>('');
   const [authStatus, setAuthStatus] = useState<{
     loaded: boolean;
@@ -91,7 +117,7 @@ export function AdminDashboard({
   const [catalogue, setCatalogue] = useState<CatalogueItem[]>([]);
   const [promoCodes, setPromoCodes] = useState<PromoCode[]>([]);
   const [inquiries, setInquiries] = useState<Inquiry[]>([]);
-  const [reviews, setReviews] = useState<CustomerReview[]>([]);
+  const [reviews, setReviews] = useState<CloudCustomerReview[]>([]);
   const [subscribers, setSubscribers] = useState<NewsletterSubscriber[]>([]);
   const [settingsForm, setSettingsForm] = useState<SiteSettings | null>(null);
 
@@ -171,9 +197,15 @@ export function AdminDashboard({
   };
 
   useEffect(() => {
-    fetch('/api/admin/auth-status')
-      .then((r) => r.json())
-      .then((data) => {
+    fetch('/api/admin/auth-status', { cache: 'no-store' })
+      .then(async (r) => {
+        if (!isJsonResponse(r)) {
+          setBackendMode('cloud');
+          setAuthStatus({ loaded: true, configured: true, envOverride: false });
+          return;
+        }
+        const data = await r.json();
+        setBackendMode('express');
         setAuthStatus({
           loaded: true,
           configured: Boolean(data.configured),
@@ -181,42 +213,90 @@ export function AdminDashboard({
         });
       })
       .catch(() => {
+        setBackendMode('cloud');
         setAuthStatus({ loaded: true, configured: true, envOverride: false });
       });
   }, []);
 
-  const loadAdminOverview = useCallback(async (bearer: string) => {
-    setLoadingData(true);
-    try {
-      const res = await fetch('/api/admin/overview', {
-        headers: { Authorization: `Bearer ${bearer}` },
-      });
-      if (res.status === 401) {
-        setToken('');
-        return;
+  const loadAdminOverview = useCallback(
+    async (bearer: string) => {
+      setLoadingData(true);
+      try {
+        if (backendMode === 'cloud') {
+          const [cloudData, adminReviews] = await Promise.all([
+            loadCloudStorefront(),
+            loadAllCloudReviewsForAdmin(),
+          ]);
+          const lowStock = cloudData.products.filter((p) => p.stock <= 5);
+          setMetrics({
+            totalRevenue: 0,
+            totalOrders: 0,
+            pendingOrders: 0,
+            tailoringOrders: 0,
+            lowStockProducts: lowStock,
+            recentOrders: [],
+            totalProducts: cloudData.products.length,
+            totalSubscribers: 0,
+            unreadInquiries: 0,
+            totalReviews: adminReviews.length,
+          });
+          setCategories(cloudData.categories);
+          setProducts(cloudData.products);
+          setOrders([]);
+          setBranches(cloudData.branches);
+          setCatalogue(cloudData.catalogue);
+          setPromoCodes([]);
+          setInquiries([]);
+          setReviews(adminReviews);
+          setSubscribers([]);
+          setSettingsForm(cloudData.settings);
+          return;
+        }
+
+        const res = await fetch('/api/admin/overview', {
+          headers: { Authorization: `Bearer ${bearer}` },
+        });
+        if (res.status === 401) {
+          setToken('');
+          return;
+        }
+        if (!isJsonResponse(res)) {
+          setBackendMode('cloud');
+          return;
+        }
+        const data = await res.json();
+        setMetrics(data.metrics);
+        setCategories(data.categories || []);
+        setProducts(data.products || []);
+        setOrders(data.orders || []);
+        setBranches(data.branches || []);
+        setCatalogue(data.catalogue || []);
+        setPromoCodes(data.promoCodes || []);
+        setInquiries(data.inquiries || []);
+        setReviews(data.reviews || []);
+        setSubscribers(data.subscribers || []);
+        setSettingsForm(data.settings);
+      } finally {
+        setLoadingData(false);
       }
-      const data = await res.json();
-      setMetrics(data.metrics);
-      setCategories(data.categories || []);
-      setProducts(data.products || []);
-      setOrders(data.orders || []);
-      setBranches(data.branches || []);
-      setCatalogue(data.catalogue || []);
-      setPromoCodes(data.promoCodes || []);
-      setInquiries(data.inquiries || []);
-      setReviews(data.reviews || []);
-      setSubscribers(data.subscribers || []);
-      setSettingsForm(data.settings);
-    } finally {
-      setLoadingData(false);
-    }
-  }, []);
+    },
+    [backendMode]
+  );
+
+  const isAuthenticated =
+    backendMode === 'express'
+      ? Boolean(token)
+      : backendMode === 'cloud'
+        ? Boolean(firebaseUser && isCloudAdmin)
+        : false;
 
   useEffect(() => {
-    if (token) {
-      loadAdminOverview(token);
+    if (backendMode === 'express' && token) {
+      void loadAdminOverview(token);
+    } else if (backendMode === 'cloud' && firebaseUser && isCloudAdmin) {
+      void loadAdminOverview('cloud');
     }
-  }, [token, loadAdminOverview]);
+  }, [backendMode, token, firebaseUser, isCloudAdmin, loadAdminOverview]);
 
   const handleBootstrap = async (e: FormEvent) => {
     e.preventDefault();
@@ -330,6 +410,13 @@ export function AdminDashboard({
     if (!file) return;
     setUploadingImage(true);
     try {
+      if (backendMode === 'cloud') {
+        const compressedUrl = await compressDataUrlForFirestore(file, 68000);
+        await onUploaded(compressedUrl);
+        notify('Photo compressed & published live.');
+        return;
+      }
+
       const dataUrl = await readAndOptimizeImageDataUrl(file);
       const res = await fetch('/api/admin/upload', {
         method: 'POST',
@@ -361,6 +448,19 @@ export function AdminDashboard({
     if (!settingsForm) return;
     const nextSettings = updater(settingsForm);
     setSettingsForm(nextSettings);
+
+    if (backendMode === 'cloud') {
+      try {
+        await saveCloudSettings(nextSettings);
+        await loadAdminOverview('cloud');
+        onStorefrontDataChanged();
+        notify(successMessage);
+      } catch {
+        notify('Could not publish photo update to Cloud Firestore.');
+      }
+      return;
+    }
+
     const res = await fetch('/api/admin/settings', {
       method: 'PUT',
       headers: {
@@ -379,6 +479,18 @@ export function AdminDashboard({
   };
 
   const quickSaveCategoryPhoto = async (cat: CategoryItem, imageUrl: string) => {
+    if (backendMode === 'cloud') {
+      try {
+        await saveCloudCategory({ ...cat, imageUrl }, categories);
+        await loadAdminOverview('cloud');
+        onStorefrontDataChanged();
+        notify(`${cat.name} category photo updated live.`);
+      } catch {
+        notify('Could not update category photo.');
+      }
+      return;
+    }
+
     const res = await fetch(`/api/admin/categories/${cat.id}`, {
       method: 'PUT',
       headers: {
@@ -397,6 +509,18 @@ export function AdminDashboard({
   };
 
   const quickSaveProductPhoto = async (product: Product, imageUrl: string) => {
+    if (backendMode === 'cloud') {
+      try {
+        await saveCloudProduct({ ...product, imageUrl }, products);
+        await loadAdminOverview('cloud');
+        onStorefrontDataChanged();
+        notify(`${product.name} photo updated live.`);
+      } catch {
+        notify('Could not update product photo.');
+      }
+      return;
+    }
+
     const res = await fetch(`/api/admin/products/${product.id}`, {
       method: 'PUT',
       headers: {
@@ -415,6 +539,18 @@ export function AdminDashboard({
   };
 
   const quickSaveCataloguePhoto = async (item: CatalogueItem, imageUrl: string) => {
+    if (backendMode === 'cloud') {
+      try {
+        await saveCloudCatalogueItem({ ...item, imageUrl }, catalogue);
+        await loadAdminOverview('cloud');
+        onStorefrontDataChanged();
+        notify(`${item.title} lookbook photo updated live.`);
+      } catch {
+        notify('Could not update lookbook photo.');
+      }
+      return;
+    }
+
     const res = await fetch(`/api/admin/catalogue/${item.id}`, {
       method: 'PUT',
       headers: {
@@ -443,6 +579,23 @@ export function AdminDashboard({
       imageUrl: catItemImage,
       displayOrder: Number(catItemOrder || 0),
     };
+
+    if (backendMode === 'cloud') {
+      try {
+        await saveCloudCategory(
+          editingCategory ? { ...payload, id: editingCategory.id } : payload,
+          categories
+        );
+        setCategoryModalOpen(false);
+        await loadAdminOverview('cloud');
+        onStorefrontDataChanged();
+        notify(editingCategory ? 'Category updated live.' : 'Category created live.');
+      } catch {
+        notify('Could not save category to Cloud Firestore.');
+      }
+      return;
+    }
+
     const url = editingCategory
       ? `/api/admin/categories/${editingCategory.id}`
       : '/api/admin/categories';
@@ -478,6 +631,13 @@ export function AdminDashboard({
   };
 
   const handleDeleteCategory = async (id: number) => {
+    if (backendMode === 'cloud') {
+      await deleteCloudCategory(id);
+      await loadAdminOverview('cloud');
+      onStorefrontDataChanged();
+      notify('Category deleted.');
+      return;
+    }
     const res = await fetch(`/api/admin/categories/${id}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${token}` },
@@ -550,6 +710,22 @@ export function AdminDashboard({
       isNewArrival: prodNewArrival,
     };
 
+    if (backendMode === 'cloud') {
+      try {
+        await saveCloudProduct(
+          editingProduct ? { ...payload, id: editingProduct.id } : payload,
+          products
+        );
+        setProductModalOpen(false);
+        await loadAdminOverview('cloud');
+        onStorefrontDataChanged();
+        notify(editingProduct ? 'Product updated live.' : 'Product added live.');
+      } catch {
+        notify('Could not save product to Cloud Firestore.');
+      }
+      return;
+    }
+
     const url = editingProduct
       ? `/api/admin/products/${editingProduct.id}`
       : '/api/admin/products';
@@ -576,6 +752,13 @@ export function AdminDashboard({
   };
 
   const handleDeleteProduct = async (id: number) => {
+    if (backendMode === 'cloud') {
+      await deleteCloudProduct(id);
+      await loadAdminOverview('cloud');
+      onStorefrontDataChanged();
+      notify('Product removed.');
+      return;
+    }
     const res = await fetch(`/api/admin/products/${id}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${token}` },
@@ -605,6 +788,18 @@ export function AdminDashboard({
   const handleSaveSettings = async (e: FormEvent) => {
     e.preventDefault();
     if (!settingsForm) return;
+    if (backendMode === 'cloud') {
+      try {
+        await saveCloudSettings(settingsForm);
+        await loadAdminOverview('cloud');
+        onStorefrontDataChanged();
+        notify('Storefront logo, history, and all settings published live to Cloud.');
+      } catch {
+        notify('Failed to publish settings to Cloud Firestore.');
+      }
+      return;
+    }
+
     const res = await fetch('/api/admin/settings', {
       method: 'PUT',
       headers: {
@@ -634,6 +829,15 @@ export function AdminDashboard({
       hasTailoring: branchTailoring,
       isFlagship: branchFlagship,
     };
+    if (backendMode === 'cloud') {
+      await saveCloudBranch(editingBranch ? { ...payload, id: editingBranch.id } : payload, branches);
+      setBranchModalOpen(false);
+      await loadAdminOverview('cloud');
+      onStorefrontDataChanged();
+      notify(editingBranch ? 'Branch updated.' : 'Branch added.');
+      return;
+    }
+
     const url = editingBranch ? `/api/admin/branches/${editingBranch.id}` : '/api/admin/branches';
     const method = editingBranch ? 'PUT' : 'POST';
     const res = await fetch(url, {
@@ -653,6 +857,13 @@ export function AdminDashboard({
   };
 
   const handleDeleteBranch = async (id: number) => {
+    if (backendMode === 'cloud') {
+      await deleteCloudBranch(id);
+      await loadAdminOverview('cloud');
+      onStorefrontDataChanged();
+      notify('Branch deleted.');
+      return;
+    }
     const res = await fetch(`/api/admin/branches/${id}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${token}` },
@@ -679,6 +890,15 @@ export function AdminDashboard({
       description: catDesc,
       imageUrl: catImageUrl,
     };
+    if (backendMode === 'cloud') {
+      await saveCloudCatalogueItem(editingCat ? { ...payload, id: editingCat.id } : payload, catalogue);
+      setCatModalOpen(false);
+      await loadAdminOverview('cloud');
+      onStorefrontDataChanged();
+      notify(editingCat ? 'Catalogue fabric updated.' : 'Catalogue fabric added.');
+      return;
+    }
+
     const url = editingCat ? `/api/admin/catalogue/${editingCat.id}` : '/api/admin/catalogue';
     const method = editingCat ? 'PUT' : 'POST';
     const res = await fetch(url, {
@@ -698,6 +918,13 @@ export function AdminDashboard({
   };
 
   const handleDeleteCatalogue = async (id: number) => {
+    if (backendMode === 'cloud') {
+      await deleteCloudCatalogueItem(id);
+      await loadAdminOverview('cloud');
+      onStorefrontDataChanged();
+      notify('Catalogue item deleted.');
+      return;
+    }
     const res = await fetch(`/api/admin/catalogue/${id}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${token}` },
@@ -772,6 +999,18 @@ export function AdminDashboard({
   };
 
   const handleToggleReview = async (id: number, isPublished: boolean) => {
+    if (backendMode === 'cloud') {
+      const target = reviews.find((r) => r.id === id);
+      if (!target?.firestoreDocId) {
+        notify('Built-in sample reviews stay visible by default.');
+        return;
+      }
+      await moderateCloudReview(target.firestoreDocId, isPublished);
+      await loadAdminOverview('cloud');
+      onStorefrontDataChanged();
+      return;
+    }
+
     const res = await fetch(`/api/admin/reviews/${id}`, {
       method: 'PATCH',
       headers: {
@@ -787,6 +1026,19 @@ export function AdminDashboard({
   };
 
   const handleDeleteReview = async (id: number) => {
+    if (backendMode === 'cloud') {
+      const target = reviews.find((r) => r.id === id);
+      if (!target?.firestoreDocId) {
+        notify('Built-in sample reviews cannot be removed from Cloud view.');
+        return;
+      }
+      await deleteCloudReview(target.firestoreDocId);
+      await loadAdminOverview('cloud');
+      onStorefrontDataChanged();
+      notify('Review removed.');
+      return;
+    }
+
     const res = await fetch(`/api/admin/reviews/${id}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${token}` },
@@ -799,7 +1051,7 @@ export function AdminDashboard({
   };
 
   // Auth Gate Screen
-  if (!token) {
+  if (!isAuthenticated) {
     return (
       <main className="min-h-[82vh] bg-[#F8F9FA] flex items-center justify-center p-4">
         <div className="bg-white border border-neutral-200 max-w-md w-full p-8 shadow-sm space-y-6">
@@ -814,8 +1066,45 @@ export function AdminDashboard({
             <Lock className="w-5 h-5 text-[#8B1E24]" />
           </div>
 
-          {!authStatus.loaded ? (
+          {!authStatus.loaded || backendMode === 'detecting' || (backendMode === 'cloud' && authLoading) ? (
             <p className="text-sm text-[#6C757D] py-6">Checking admin security status...</p>
+          ) : backendMode === 'cloud' ? (
+            <div className="space-y-4">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#8B1E24]">
+                  Cloud Super Admin
+                </p>
+                <h1 className="font-serif text-2xl font-semibold text-[#1E1E24] mt-1">
+                  Admin Google Sign In
+                </h1>
+                <p className="text-xs text-[#6C757D] mt-2 leading-relaxed">
+                  Sign in with your verified Google Super Admin account to manage Website Photos,
+                  Categories, Products, Shop History, and Reviews across your live site.
+                </p>
+              </div>
+              {firebaseUser && !isCloudAdmin ? (
+                <div className="space-y-3">
+                  <p className="p-3 bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                    Signed in as <strong>{firebaseUser.email}</strong>, which does not have Super Admin access.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void signOutUser()}
+                    className="w-full py-3 bg-[#1E1E24] hover:bg-[#8B1E24] text-white text-xs font-bold uppercase tracking-[0.14em]"
+                  >
+                    Switch Google Account
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void signInWithGoogle()}
+                  className="w-full py-3 bg-[#8B1E24] hover:bg-[#72161B] text-white text-xs font-bold uppercase tracking-[0.14em]"
+                >
+                  Sign In with Google (Super Admin)
+                </button>
+              )}
+            </div>
           ) : !authStatus.configured ? (
             <form onSubmit={handleBootstrap} className="space-y-4">
               <div>
@@ -1058,7 +1347,13 @@ export function AdminDashboard({
           </button>
           <button
             type="button"
-            onClick={() => setToken('')}
+            onClick={() => {
+              if (backendMode === 'cloud') {
+                void signOutUser();
+              } else {
+                setToken('');
+              }
+            }}
             className="flex-1 inline-flex items-center justify-center gap-2 px-3 py-2 bg-neutral-800 text-xs font-semibold text-neutral-300 hover:text-white"
           >
             <LogOut className="w-3.5 h-3.5" />

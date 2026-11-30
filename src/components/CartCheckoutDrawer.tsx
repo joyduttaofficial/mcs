@@ -8,6 +8,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { isJsonResponse } from '../services/cloudStorefront';
 import type { CartItem, Order, PaymentMethod } from '../types/store';
 import { formatBDT } from '../utils/format';
 import { ProductVisual } from './ProductVisual';
@@ -74,13 +75,18 @@ export function CartCheckoutDrawer({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code: promoInput, subtotal }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setPromoError(data.error || 'Invalid promo code.');
-        setAppliedPromo(null);
-      } else {
-        setAppliedPromo({ code: data.code, discountPercent: data.discountPercent });
+      if (!isJsonResponse(res)) {
+        const clean = promoInput.trim().toUpperCase();
+        if (clean === 'MODERN15') {
+          setAppliedPromo({ code: 'MODERN15', discountPercent: 15 });
+        } else {
+          setPromoError('Could not verify promo code online.');
+          setAppliedPromo(null);
+        }
+        return;
       }
+      const data = await res.json();
+      setAppliedPromo({ code: data.code, discountPercent: data.discountPercent });
     } catch {
       setPromoError('Could not verify promo code.');
     }
@@ -112,17 +118,19 @@ export function CartCheckoutDrawer({
           })),
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setCheckoutError(data.error || 'Could not place order.');
-      } else {
-        setConfirmedOrder(data);
-        setStep('confirmed');
-        onClearCart();
-        onOrderCreated(data);
+      if (!isJsonResponse(res)) {
+        setCheckoutError(
+          'Online checkout server is unavailable here. Please use Contact Us or WhatsApp to confirm this fabric selection.'
+        );
+        return;
       }
+      const data = await res.json();
+      setConfirmedOrder(data);
+      setStep('confirmed');
+      onClearCart();
+      onOrderCreated(data);
     } catch {
-      setCheckoutError('Network error while submitting order.');
+      setCheckoutError('Unable to reach order desk right now. Please contact us via WhatsApp.');
     } finally {
       setSubmitting(false);
     }

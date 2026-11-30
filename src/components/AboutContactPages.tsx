@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { isJsonResponse } from '../services/cloudStorefront';
 import type {
   CustomerReview,
   LeadershipMember,
@@ -708,6 +709,7 @@ export function ContactPage({
   );
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [whatsappDispatchUrl, setWhatsappDispatchUrl] = useState('');
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -729,36 +731,52 @@ export function ContactPage({
     setError('');
     const computedSubject = initialSubject ? `${inquiryType} — ${initialSubject}` : inquiryType;
     try {
-      const res = await fetch('/api/inquiries', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name,
-          email,
-          phone,
-          subject: computedSubject,
-          message,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Could not send message.');
-      } else {
-        if (user) {
-          void logInquiryToFirestore({
+      let handledViaExpress = false;
+      try {
+        const res = await fetch('/api/inquiries', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name,
+            email,
+            phone,
             subject: computedSubject,
             message,
-            preferredBranch: settings.hqAddress,
-          });
+          }),
+        });
+        if (isJsonResponse(res)) {
+          await res.json();
+          handledViaExpress = true;
+        } else if (res.status === 400) {
+          const errData = await res.json().catch(() => ({}));
+          setError(errData.error || 'Could not send message.');
+          return;
         }
-        setSubmitted(true);
-        setName('');
-        setEmail('');
-        setPhone('');
-        setMessage('');
+      } catch {
+        // Express route absent on static host -> fall through cleanly
       }
+
+      if (user) {
+        await logInquiryToFirestore({
+          subject: computedSubject,
+          message: `From: ${name} (${phone || email})\n${message}`,
+          preferredBranch: settings.hqAddress,
+        });
+      } else if (!handledViaExpress) {
+        // Provide direct WhatsApp + showroom dispatch confirmation when static CDN has no Express API
+        const whatsappText = encodeURIComponent(
+          `Hello Modern Cloth Store Jashore,\nName: ${name}\nPhone: ${phone}\nSubject: ${computedSubject}\nMessage: ${message}`
+        );
+        setWhatsappDispatchUrl(`https://wa.me/${whatsappDigits}?text=${whatsappText}`);
+      }
+
+      setSubmitted(true);
+      setName('');
+      setEmail('');
+      setPhone('');
+      setMessage('');
     } catch {
-      setError('Network error. Please try again.');
+      setError('Could not complete inquiry. Please contact us directly on WhatsApp or phone.');
     } finally {
       setSubmitting(false);
     }
@@ -942,13 +960,29 @@ export function ContactPage({
                   Thank you for writing to Modern Cloth Store. Our Jashore showroom desk will reply
                   via phone, WhatsApp, or email shortly.
                 </p>
-                <button
-                  type="button"
-                  onClick={() => setSubmitted(false)}
-                  className="px-6 py-2.5 bg-[#8B1E24] text-white text-xs font-bold uppercase tracking-wider"
-                >
-                  Send Another Message
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-3">
+                  {whatsappDispatchUrl && (
+                    <a
+                      href={whatsappDispatchUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-6 py-2.5 bg-[#1E1E24] text-white text-xs font-bold uppercase tracking-wider inline-flex items-center gap-2"
+                    >
+                      <MessageCircle className="w-4 h-4" />
+                      <span>Send Directly on WhatsApp</span>
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSubmitted(false);
+                      setWhatsappDispatchUrl('');
+                    }}
+                    className="px-6 py-2.5 bg-[#8B1E24] text-white text-xs font-bold uppercase tracking-wider"
+                  >
+                    Send Another Message
+                  </button>
+                </div>
               </div>
             ) : (
               <form onSubmit={handleSubmit} className="space-y-4">
@@ -1363,14 +1397,14 @@ export function OrderTrackModal({
       const res = await fetch(
         `/api/orders/track?orderNumber=${encodeURIComponent(orderNumber)}&phone=${encodeURIComponent(phone)}`
       );
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Order not found.');
-      } else {
-        setResult(data);
+      if (!isJsonResponse(res)) {
+        setError('Live order lookup requires our showroom desk — please message us on WhatsApp with your Order #.');
+        return;
       }
+      const data = await res.json();
+      setResult(data);
     } catch {
-      setError('Unable to check order status right now.');
+      setError('Unable to check order status online right now. Please contact our Jashore desk on WhatsApp.');
     } finally {
       setLoading(false);
     }

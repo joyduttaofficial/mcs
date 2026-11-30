@@ -1,11 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { CheckCircle2, MessageSquarePlus, Star } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { isJsonResponse, submitCloudReview } from '../services/cloudStorefront';
 import type { CustomerReview, Product } from '../types/store';
-import { BLUEPRINT_LIMITS, clampString } from '../utils/firebaseValidation';
 import { formatShortDate } from '../utils/format';
 
 interface ReviewsSectionProps {
@@ -25,7 +23,7 @@ export function ReviewsSection({
   subtitle = 'Read genuine impressions from our valued patrons across Bangladesh or share your own experience with Modern Cloth Store.',
   onReviewSubmitted,
 }: ReviewsSectionProps) {
-  const { user, profile } = useAuth();
+  const { user, profile, signInWithGoogle } = useAuth();
   const [formOpen, setFormOpen] = useState(false);
   const [customerName, setCustomerName] = useState('');
   const [customerCity, setCustomerCity] = useState('Jashore');
@@ -60,64 +58,77 @@ export function ReviewsSection({
     e.preventDefault();
     setError('');
     setSubmitting(true);
+    const pid = fixedProductId ?? (selectedProductId ? Number(selectedProductId) : null);
+    const matchedProd = pid ? products.find((p) => p.id === pid) : null;
+    const resolvedProductName = matchedProd?.name || 'General Showroom Experience';
+
     try {
-      const pid = fixedProductId ?? (selectedProductId ? Number(selectedProductId) : null);
-      const res = await fetch('/api/reviews', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      let handledViaExpress = false;
+      try {
+        const res = await fetch('/api/reviews', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            customerName,
+            customerCity,
+            productId: pid,
+            rating,
+            title,
+            comment,
+          }),
+        });
+        if (isJsonResponse(res)) {
+          const data = await res.json();
+          handledViaExpress = true;
+          if (user && user.emailVerified) {
+            await submitCloudReview({
+              authorId: user.uid,
+              customerName,
+              customerCity,
+              productId: pid,
+              productName: data.productName || resolvedProductName,
+              rating,
+              title,
+              comment,
+            }).catch(() => {});
+          }
+          onReviewSubmitted(data);
+        } else if (res.status === 400) {
+          const errData = await res.json().catch(() => ({}));
+          setError(errData.error || 'Could not submit review.');
+          return;
+        }
+      } catch {
+        // Static/Vercel deploy: Express route unavailable -> fall through to Firestore
+      }
+
+      if (!handledViaExpress) {
+        if (!user || !user.emailVerified) {
+          setError('Please sign in with Google below so your review is verified and saved live.');
+          return;
+        }
+        const saved = await submitCloudReview({
+          authorId: user.uid,
           customerName,
           customerCity,
           productId: pid,
+          productName: resolvedProductName,
           rating,
           title,
           comment,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Could not submit review.');
-      } else {
-        if (user && user.emailVerified) {
-          const reviewDocId = `rev_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-          const reviewPath = `reviews/${reviewDocId}`;
-          try {
-            const payload: Record<string, unknown> = {
-              authorId: user.uid,
-              customerName: clampString(customerName, BLUEPRINT_LIMITS.review.customerNameMax),
-              customerCity:
-                clampString(customerCity || 'Jashore', BLUEPRINT_LIMITS.review.customerCityMax) ||
-                'Jashore',
-              productName: clampString(
-                data.productName || 'General Showroom Experience',
-                BLUEPRINT_LIMITS.review.productNameMax
-              ),
-              rating: Math.min(5, Math.max(1, Math.round(Number(rating || 5)))),
-              title: clampString(title, BLUEPRINT_LIMITS.review.titleMax),
-              comment: clampString(comment, BLUEPRINT_LIMITS.review.commentMax),
-              isPublished: true,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            };
-            if (pid && Number.isInteger(pid) && pid >= 0) {
-              payload.productId = pid;
-            }
-            await setDoc(doc(db, 'reviews', reviewDocId), payload);
-          } catch (fsErr) {
-            handleFirestoreError(fsErr, OperationType.CREATE, reviewPath);
-          }
-        }
-        onReviewSubmitted(data);
-        setCustomerName('');
-        setTitle('');
-        setComment('');
-        setRating(5);
-        setSubmittedNotice(true);
-        setFormOpen(false);
-        setTimeout(() => setSubmittedNotice(false), 4000);
+        });
+        onReviewSubmitted(saved);
       }
+
+      setCustomerName('');
+      setTitle('');
+      setComment('');
+      setRating(5);
+      setSubmittedNotice(true);
+      setFormOpen(false);
+      setTimeout(() => setSubmittedNotice(false), 4000);
     } catch {
-      setError('Network error while submitting review.');
+      setError('Could not save review right now. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -173,8 +184,17 @@ export function ReviewsSection({
             </div>
 
             {error && (
-              <div className="p-3 bg-rose-50 border border-rose-200 text-xs text-rose-800">
-                {error}
+              <div className="p-3.5 bg-rose-50 border border-rose-200 text-xs text-rose-800 flex flex-wrap items-center justify-between gap-3">
+                <span>{error}</span>
+                {!user && (
+                  <button
+                    type="button"
+                    onClick={() => void signInWithGoogle()}
+                    className="px-3.5 py-1.5 bg-[#8B1E24] text-white text-[11px] font-bold uppercase tracking-wider shrink-0"
+                  >
+                    Sign in with Google
+                  </button>
+                )}
               </div>
             )}
 
