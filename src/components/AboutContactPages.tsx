@@ -221,12 +221,20 @@ export function AboutPage({
             className="lg:col-span-5 relative"
           >
             <div className="aspect-[4/4.2] bg-neutral-200 border border-neutral-200 overflow-hidden shadow-lg">
-              <img
-                src={settings.saleImageUrl}
-                alt="Modern Cloth Store Jashore Flagship Showroom"
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover"
-              />
+              {settings.aboutHeroImageUrl || settings.saleImageUrl ? (
+                <img
+                  src={settings.aboutHeroImageUrl || settings.saleImageUrl}
+                  alt="Modern Cloth Store Jashore Flagship Showroom"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <div className="w-full h-full bg-gradient-to-br from-[#2B2D36] to-[#17171C] flex items-center justify-center">
+                  <span className="text-xs uppercase tracking-[0.2em] text-neutral-400">
+                    Jashore Flagship Showroom
+                  </span>
+                </div>
+              )}
             </div>
             <motion.div
               initial={{ opacity: 0, x: 16 }}
@@ -759,24 +767,54 @@ export function ContactPage({
   return (
     <main className="bg-white overflow-x-hidden">
       {/* 1. Contact Hero */}
-      <section className="bg-[#F8F9FA] border-b border-neutral-200 py-14 sm:py-16">
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.55 }}
-          className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 max-w-4xl"
-        >
-          <p className="text-xs font-bold uppercase tracking-[0.18em] text-[#8B1E24] mb-3">
-            Contact Us · Jashore Flagship Showroom
-          </p>
-          <h1 className="font-serif text-3xl sm:text-5xl font-semibold text-[#1E1E24] leading-tight">
-            We’d Love to Hear From You — Visit Us in Jashore or Reach Out Online.
-          </h1>
-          <p className="text-base sm:text-lg text-[#6C757D] mt-4 leading-relaxed max-w-3xl">
-            Whether you are shopping for a wedding trousseau, inquiring about fabric availability, or
-            planning a family visit to our flagship showroom, our team is ready to assist.
-          </p>
-        </motion.div>
+      <section className="bg-[#F8F9FA] border-b border-neutral-200 py-12 sm:py-16">
+        <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.55 }}
+            className="lg:col-span-7"
+          >
+            <p className="text-xs font-bold uppercase tracking-[0.18em] text-[#8B1E24] mb-3">
+              Contact Us · Jashore Flagship Showroom
+            </p>
+            <h1 className="font-serif text-3xl sm:text-5xl font-semibold text-[#1E1E24] leading-tight">
+              We’d Love to Hear From You — Visit Us in Jashore or Reach Out Online.
+            </h1>
+            <p className="text-base sm:text-lg text-[#6C757D] mt-4 leading-relaxed max-w-2xl">
+              Whether you are shopping for a wedding trousseau, inquiring about fabric availability,
+              or planning a family visit to our flagship showroom, our team is ready to assist.
+            </p>
+          </motion.div>
+
+          <motion.div
+            initial={{ opacity: 0, scale: 0.97 }}
+            animate={{ opacity: 1, scale: 1 }}
+            transition={{ duration: 0.65, delay: 0.1 }}
+            className="lg:col-span-5"
+          >
+            <div className="aspect-[16/10] bg-neutral-200 border border-neutral-200 overflow-hidden shadow-md">
+              {settings.contactHeroImageUrl || settings.aboutHeroImageUrl || settings.saleImageUrl ? (
+                <img
+                  src={
+                    settings.contactHeroImageUrl ||
+                    settings.aboutHeroImageUrl ||
+                    settings.saleImageUrl
+                  }
+                  alt="Modern Cloth Store Flagship Showroom in Jashore"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <div className="w-full h-full bg-gradient-to-br from-[#2B2D36] to-[#17171C] flex items-center justify-center">
+                  <span className="text-xs uppercase tracking-[0.2em] text-neutral-400">
+                    Jashore Showroom · Est. 1983
+                  </span>
+                </div>
+              )}
+            </div>
+          </motion.div>
+        </div>
       </section>
 
       {/* 2. Showroom Address, Direct Channels & Send Us a Message */}

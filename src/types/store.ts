@@ -170,6 +170,9 @@ export interface SiteSettings {
   saleCtaText: string;
   salePromoCode: string;
   saleImageUrl: string;
+  aboutHeroImageUrl?: string;
+  shopBannerImageUrl?: string;
+  contactHeroImageUrl?: string;
   footerPromoTitle: string;
   footerPromoImageUrl: string;
   aboutHeroHeadline: string;

@@ -86,12 +86,20 @@ export function Footer({
               className="group block text-left w-full bg-[#27272E] border border-neutral-700/70 overflow-hidden hover:border-[#8B1E24] transition-colors"
             >
               <div className="aspect-[16/9] overflow-hidden bg-neutral-800">
-                <img
-                  src={settings.footerPromoImageUrl}
-                  alt={settings.footerPromoTitle}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                />
+                {settings.footerPromoImageUrl ? (
+                  <img
+                    src={settings.footerPromoImageUrl}
+                    alt={settings.footerPromoTitle}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                  />
+                ) : (
+                  <div className="w-full h-full bg-gradient-to-br from-[#2B2D36] to-[#17171C] flex items-center justify-center">
+                    <span className="text-[10px] font-bold uppercase tracking-[0.2em] text-neutral-400">
+                      {settings.brandName}
+                    </span>
+                  </div>
+                )}
               </div>
               <div className="p-3.5 flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-white group-hover:text-neutral-200 leading-snug">

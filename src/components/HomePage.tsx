@@ -123,12 +123,16 @@ export function HomePage({
             transition={{ duration: 0.75, ease: [0.22, 1, 0.36, 1] }}
             className="lg:col-span-6 relative bg-[#E5E7EB] overflow-hidden min-h-[320px]"
           >
-            <img
-              src={settings.heroImageUrl}
-              alt={settings.heroHeadline}
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover object-top lg:h-full"
-            />
+            {settings.heroImageUrl ? (
+              <img
+                src={settings.heroImageUrl}
+                alt={settings.heroHeadline}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover object-top lg:h-full"
+              />
+            ) : (
+              <div className="w-full h-full bg-gradient-to-br from-[#2B2D36] to-[#17171C] min-h-[320px]" />
+            )}
             <div className="absolute bottom-4 left-4 bg-[#1E1E24]/90 text-white px-4 py-2 text-[11px] font-bold uppercase tracking-[0.18em]">
               Trusted Since 1983 · Jashore
             </div>
@@ -374,12 +378,16 @@ export function HomePage({
             className="grid grid-cols-1 lg:grid-cols-12 items-stretch border border-neutral-200 bg-[#F8F9FA]"
           >
             <div className="lg:col-span-6 relative min-h-[280px] bg-neutral-200 overflow-hidden">
-              <img
-                src={settings.saleImageUrl}
-                alt={settings.saleHeadline}
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover lg:h-full transition-transform duration-700 hover:scale-105"
-              />
+              {settings.saleImageUrl ? (
+                <img
+                  src={settings.saleImageUrl}
+                  alt={settings.saleHeadline}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover lg:h-full transition-transform duration-700 hover:scale-105"
+                />
+              ) : (
+                <div className="w-full h-full bg-gradient-to-br from-[#2B2D36] to-[#17171C] min-h-[280px]" />
+              )}
             </div>
 
             <div className="lg:col-span-6 flex flex-col justify-center p-8 sm:p-12 lg:p-14">

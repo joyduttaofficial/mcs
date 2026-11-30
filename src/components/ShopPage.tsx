@@ -8,6 +8,7 @@ import { ProductCard } from './ProductCard';
 interface ShopPageProps {
   products: Product[];
   categories: CategoryItem[];
+  shopBannerImageUrl?: string;
   showcaseOnlyMode?: boolean;
   selectedCategory: ProductCategory | 'all';
   searchQuery: string;
@@ -25,6 +26,7 @@ interface ShopPageProps {
 export function ShopPage({
   products,
   categories,
+  shopBannerImageUrl = '',
   showcaseOnlyMode = false,
   selectedCategory,
   searchQuery,
@@ -246,66 +248,105 @@ export function ShopPage({
     </div>
   );
 
+  const activeCategoryItem = useMemo(
+    () =>
+      selectedCategory !== 'all'
+        ? categories.find((c) => c.slug.toLowerCase() === selectedCategory.toLowerCase())
+        : undefined,
+    [categories, selectedCategory]
+  );
+
+  const categoryBannerPhoto =
+    (!newArrivalsOnly && activeCategoryItem?.imageUrl) || shopBannerImageUrl;
+
   return (
     <main className="bg-white min-h-[70vh] py-10 sm:py-12">
       <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8">
-        {/* Page Heading */}
+        {/* Category / Archive Banner Card */}
         <motion.div
           initial={{ opacity: 0, y: 14 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
-          className="pb-6 mb-8 border-b border-neutral-200 flex flex-col sm:flex-row sm:items-end justify-between gap-4"
+          className="mb-8 border border-neutral-200 bg-[#F8F9FA] grid grid-cols-1 lg:grid-cols-12 items-stretch overflow-hidden"
         >
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#8B1E24] mb-1.5">
-              Modern Cloth Store · Product Archive
-            </p>
-            <h1 className="font-serif text-3xl font-semibold text-[#1E1E24] tracking-tight">
-              {newArrivalsOnly
-                ? 'New Arrivals'
-                : formatCategoryLabel(selectedCategory, categories)}
-            </h1>
-            {searchQuery && (
-              <p className="text-xs text-[#6C757D] mt-1.5 flex items-center gap-2">
-                <span>Showing results for &ldquo;{searchQuery}&rdquo;</span>
-                <button
-                  type="button"
-                  onClick={() => onSearchChange('')}
-                  className="text-[#8B1E24] underline"
-                >
-                  Clear
-                </button>
+          <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-between gap-6">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#8B1E24] mb-1.5">
+                Modern Cloth Store · Product Archive
               </p>
-            )}
+              <h1 className="font-serif text-3xl font-semibold text-[#1E1E24] tracking-tight">
+                {newArrivalsOnly
+                  ? 'New Arrivals'
+                  : formatCategoryLabel(selectedCategory, categories)}
+              </h1>
+              {activeCategoryItem && !newArrivalsOnly && (
+                <p className="text-sm text-[#6C757D] mt-2 leading-relaxed max-w-xl">
+                  {activeCategoryItem.description || activeCategoryItem.subtitle}
+                </p>
+              )}
+              {searchQuery && (
+                <p className="text-xs text-[#6C757D] mt-2 flex items-center gap-2">
+                  <span>Showing results for &ldquo;{searchQuery}&rdquo;</span>
+                  <button
+                    type="button"
+                    onClick={() => onSearchChange('')}
+                    className="text-[#8B1E24] underline"
+                  >
+                    Clear
+                  </button>
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-neutral-200">
+              <button
+                type="button"
+                onClick={() => setMobileFiltersOpen(true)}
+                className="lg:hidden inline-flex items-center gap-2 px-4 py-2 border border-neutral-300 bg-white text-xs font-semibold uppercase tracking-wider text-[#1E1E24]"
+              >
+                <SlidersHorizontal className="w-4 h-4" />
+                Filters
+              </button>
+
+              <span className="text-xs text-[#6C757D] tabular-nums">
+                {filteredProducts.length} {filteredProducts.length === 1 ? 'item' : 'items'}
+              </span>
+
+              <select
+                value={sortBy}
+                onChange={(e) =>
+                  setSortBy(e.target.value as 'featured' | 'price-asc' | 'price-desc' | 'newest')
+                }
+                aria-label="Sort products"
+                className="ml-auto px-3.5 py-2 border border-neutral-300 text-xs font-medium text-[#1E1E24] bg-white focus:outline-none focus:border-[#8B1E24]"
+              >
+                <option value="featured">Sort: Featured</option>
+                <option value="newest">Sort: Newest</option>
+                <option value="price-asc">Rate: Low to High</option>
+                <option value="price-desc">Rate: High to Low</option>
+              </select>
+            </div>
           </div>
 
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => setMobileFiltersOpen(true)}
-              className="lg:hidden inline-flex items-center gap-2 px-4 py-2 border border-neutral-300 text-xs font-semibold uppercase tracking-wider text-[#1E1E24]"
-            >
-              <SlidersHorizontal className="w-4 h-4" />
-              Filters
-            </button>
-
-            <span className="text-xs text-[#6C757D] tabular-nums hidden sm:inline">
-              {filteredProducts.length} items
-            </span>
-
-            <select
-              value={sortBy}
-              onChange={(e) =>
-                setSortBy(e.target.value as 'featured' | 'price-asc' | 'price-desc' | 'newest')
-              }
-              aria-label="Sort products"
-              className="px-3.5 py-2 border border-neutral-300 text-xs font-medium text-[#1E1E24] bg-white focus:outline-none focus:border-[#8B1E24]"
-            >
-              <option value="featured">Sort: Featured</option>
-              <option value="newest">Sort: Newest</option>
-              <option value="price-asc">Rate: Low to High</option>
-              <option value="price-desc">Rate: High to Low</option>
-            </select>
+          <div className="lg:col-span-5 relative bg-[#1E1E24] min-h-[190px] sm:min-h-[220px] overflow-hidden">
+            {categoryBannerPhoto ? (
+              <img
+                src={categoryBannerPhoto}
+                alt={
+                  newArrivalsOnly
+                    ? 'New Arrivals Collection'
+                    : formatCategoryLabel(selectedCategory, categories)
+                }
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover object-center"
+              />
+            ) : (
+              <div className="w-full h-full bg-gradient-to-br from-[#2B2D36] to-[#17171C] flex items-center justify-center">
+                <span className="text-[11px] font-bold uppercase tracking-[0.2em] text-neutral-400">
+                  Modern Cloth Store
+                </span>
+              </div>
+            )}
           </div>
         </motion.div>
 

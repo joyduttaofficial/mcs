@@ -695,19 +695,45 @@ async function startServer() {
     const current = getSiteSettings();
     const sanitized: SiteSettings = {
       ...body,
-      logoUrl: body.logoUrl !== undefined ? sanitizeImageUrl(body.logoUrl) : current.logoUrl,
+      logoUrl: body.logoUrl !== undefined ? sanitizeImageUrl(String(body.logoUrl)) : current.logoUrl,
       logoHeightPx: Math.min(84, Math.max(28, Number(body.logoHeightPx || current.logoHeightPx || 48))),
       showcaseOnlyMode: Boolean(body.showcaseOnlyMode),
-      heroImageUrl: sanitizeImageUrl(body.heroImageUrl || '') || current.heroImageUrl,
-      saleImageUrl: sanitizeImageUrl(body.saleImageUrl || '') || current.saleImageUrl,
+      heroImageUrl:
+        body.heroImageUrl !== undefined
+          ? sanitizeImageUrl(String(body.heroImageUrl))
+          : current.heroImageUrl,
+      saleImageUrl:
+        body.saleImageUrl !== undefined
+          ? sanitizeImageUrl(String(body.saleImageUrl))
+          : current.saleImageUrl,
+      aboutHeroImageUrl:
+        body.aboutHeroImageUrl !== undefined
+          ? sanitizeImageUrl(String(body.aboutHeroImageUrl))
+          : current.aboutHeroImageUrl,
+      shopBannerImageUrl:
+        body.shopBannerImageUrl !== undefined
+          ? sanitizeImageUrl(String(body.shopBannerImageUrl))
+          : current.shopBannerImageUrl,
+      contactHeroImageUrl:
+        body.contactHeroImageUrl !== undefined
+          ? sanitizeImageUrl(String(body.contactHeroImageUrl))
+          : current.contactHeroImageUrl,
       footerPromoImageUrl:
-        sanitizeImageUrl(body.footerPromoImageUrl || '') || current.footerPromoImageUrl,
+        body.footerPromoImageUrl !== undefined
+          ? sanitizeImageUrl(String(body.footerPromoImageUrl))
+          : current.footerPromoImageUrl,
       collections: Array.isArray(body.collections)
         ? body.collections.map((c) => ({
             ...c,
-            imageUrl: sanitizeImageUrl(c.imageUrl || '') || c.imageUrl,
+            imageUrl: sanitizeImageUrl(String(c.imageUrl || '')) || c.imageUrl,
           }))
         : current.collections,
+      leadershipTeam: Array.isArray(body.leadershipTeam)
+        ? body.leadershipTeam.map((m) => ({
+            ...m,
+            photoUrl: sanitizeImageUrl(String(m?.photoUrl || '')),
+          }))
+        : current.leadershipTeam,
     };
     const saved = updateSiteSettings(sanitized);
     res.json(saved);
@@ -733,7 +759,11 @@ async function startServer() {
   });
 
   app.put('/api/admin/branches/:id', requireAdmin, (req, res) => {
-    const updated = updateBranch(Number(req.params.id), req.body || {});
+    const body = req.body || {};
+    const updated = updateBranch(Number(req.params.id), {
+      ...body,
+      mapsUrl: body.mapsUrl !== undefined ? sanitizeImageUrl(String(body.mapsUrl)) : undefined,
+    });
     if (!updated) {
       res.status(404).json({ error: 'Branch not found.' });
       return;
@@ -777,7 +807,28 @@ async function startServer() {
   });
 
   app.put('/api/admin/catalogue/:id', requireAdmin, (req, res) => {
-    const updated = updateCatalogueItem(Number(req.params.id), req.body || {});
+    const body = req.body || {};
+    const updated = updateCatalogueItem(Number(req.params.id), {
+      title: body.title !== undefined ? String(body.title).trim() : undefined,
+      code: body.code !== undefined ? String(body.code).trim().toUpperCase() : undefined,
+      category:
+        body.category !== undefined
+          ? body.category === 'shirting'
+            ? 'shirting'
+            : 'suiting'
+          : undefined,
+      season: body.season !== undefined ? String(body.season).trim() : undefined,
+      composition: body.composition !== undefined ? String(body.composition).trim() : undefined,
+      weightGsm: body.weightGsm !== undefined ? String(body.weightGsm).trim() : undefined,
+      colorHex: body.colorHex !== undefined ? String(body.colorHex).trim() : undefined,
+      patternType: body.patternType,
+      pricePerMeter:
+        body.pricePerMeter !== undefined
+          ? Math.max(0, Math.round(Number(body.pricePerMeter)))
+          : undefined,
+      description: body.description !== undefined ? String(body.description).trim() : undefined,
+      imageUrl: body.imageUrl !== undefined ? sanitizeImageUrl(String(body.imageUrl)) : undefined,
+    });
     if (!updated) {
       res.status(404).json({ error: 'Catalogue item not found.' });
       return;

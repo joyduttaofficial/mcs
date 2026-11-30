@@ -227,6 +227,9 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   saleCtaText: 'Read Our Full Story',
   salePromoCode: 'MODERN15',
   saleImageUrl: '/src/assets/images/showroom_sale_banner_1795888774122.jpg',
+  aboutHeroImageUrl: '/src/assets/images/showroom_sale_banner_1795888774122.jpg',
+  shopBannerImageUrl: '/src/assets/images/collection_suiting_1795888772628.jpg',
+  contactHeroImageUrl: '/src/assets/images/showroom_sale_banner_1795888774122.jpg',
   footerPromoTitle: 'New Festive & Wedding Collections',
   footerPromoImageUrl: '/src/assets/images/collection_suiting_1795888772628.jpg',
   aboutHeroHeadline:

@@ -321,6 +321,7 @@ export default function App() {
               <ShopPage
                 products={products}
                 categories={categories}
+                shopBannerImageUrl={settings.shopBannerImageUrl || settings.saleImageUrl}
                 showcaseOnlyMode={settings.showcaseOnlyMode}
                 selectedCategory={route === 'new-arrivals' ? 'all' : selectedCategory}
                 searchQuery={searchQuery}

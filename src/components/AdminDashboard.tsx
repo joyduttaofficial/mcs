@@ -3,8 +3,10 @@ import {
   AlertTriangle,
   ArrowLeft,
   Building2,
+  Camera,
   Check,
   Edit3,
+  Image as ImageIcon,
   Inbox,
   LayoutDashboard,
   Layers,
@@ -157,6 +159,12 @@ export function AdminDashboard({
   const [newPromoDiscount, setNewPromoDiscount] = useState('15');
   const [newPromoMin, setNewPromoMin] = useState('1000');
 
+  // Photo Studio filter & draft URL overrides
+  const [photoStudioSection, setPhotoStudioSection] = useState<
+    'all' | 'pages' | 'faces' | 'categories' | 'catalog'
+  >('all');
+  const [draftUrls, setDraftUrls] = useState<Record<string, string>>({});
+
   const notify = (msg: string) => {
     setStatusBanner(msg);
     setTimeout(() => setStatusBanner(''), 3200);
@@ -268,20 +276,61 @@ export function AdminDashboard({
     }
   };
 
+  const readAndOptimizeImageDataUrl = async (file: File): Promise<string> => {
+    const rawDataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(new Error('Failed to read file'));
+      reader.readAsDataURL(file);
+    });
+
+    const isRaster =
+      file.type.startsWith('image/') &&
+      file.type !== 'image/svg+xml' &&
+      file.type !== 'image/gif';
+    if (!isRaster) return rawDataUrl;
+
+    // Resize or compress large raster uploads (e.g. phone portraits) so they upload reliably
+    const needsCompress = file.size > 1.5 * 1024 * 1024;
+    if (!needsCompress) return rawDataUrl;
+
+    return await new Promise<string>((resolve) => {
+      const img = new window.Image();
+      img.onload = () => {
+        const maxDim = 1800;
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          const ratio = Math.min(maxDim / width, maxDim / height);
+          width = Math.round(width * ratio);
+          height = Math.round(height * ratio);
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(rawDataUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        const outputMime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+        resolve(canvas.toDataURL(outputMime, 0.86));
+      };
+      img.onerror = () => resolve(rawDataUrl);
+      img.src = rawDataUrl;
+    });
+  };
+
   const handleImageFileUpload = async (
     e: ChangeEvent<HTMLInputElement>,
-    onUploaded: (url: string) => void
+    onUploaded: (url: string) => void | Promise<void>
   ) => {
-    const file = e.target.files?.[0];
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
     if (!file) return;
     setUploadingImage(true);
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(new Error('Failed to read file'));
-        reader.readAsDataURL(file);
-      });
+      const dataUrl = await readAndOptimizeImageDataUrl(file);
       const res = await fetch('/api/admin/upload', {
         method: 'POST',
         headers: {
@@ -294,13 +343,92 @@ export function AdminDashboard({
       if (!res.ok) {
         notify(data.error || 'Image upload failed.');
       } else {
-        onUploaded(data.url);
-        notify('Image uploaded successfully.');
+        await onUploaded(data.url);
+        notify('Photo uploaded & updated.');
       }
     } catch {
       notify('Could not upload image.');
     } finally {
+      inputEl.value = '';
       setUploadingImage(false);
+    }
+  };
+
+  const persistSettingsUpdate = async (
+    updater: (current: SiteSettings) => SiteSettings,
+    successMessage = 'Website photo updated & published live.'
+  ) => {
+    if (!settingsForm) return;
+    const nextSettings = updater(settingsForm);
+    setSettingsForm(nextSettings);
+    const res = await fetch('/api/admin/settings', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(nextSettings),
+    });
+    if (res.ok) {
+      await loadAdminOverview(token);
+      onStorefrontDataChanged();
+      notify(successMessage);
+    } else {
+      notify('Could not publish photo update.');
+    }
+  };
+
+  const quickSaveCategoryPhoto = async (cat: CategoryItem, imageUrl: string) => {
+    const res = await fetch(`/api/admin/categories/${cat.id}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ imageUrl }),
+    });
+    if (res.ok) {
+      await loadAdminOverview(token);
+      onStorefrontDataChanged();
+      notify(`${cat.name} category photo updated live.`);
+    } else {
+      notify('Could not update category photo.');
+    }
+  };
+
+  const quickSaveProductPhoto = async (product: Product, imageUrl: string) => {
+    const res = await fetch(`/api/admin/products/${product.id}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ imageUrl }),
+    });
+    if (res.ok) {
+      await loadAdminOverview(token);
+      onStorefrontDataChanged();
+      notify(`${product.name} photo updated live.`);
+    } else {
+      notify('Could not update product photo.');
+    }
+  };
+
+  const quickSaveCataloguePhoto = async (item: CatalogueItem, imageUrl: string) => {
+    const res = await fetch(`/api/admin/catalogue/${item.id}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ imageUrl }),
+    });
+    if (res.ok) {
+      await loadAdminOverview(token);
+      onStorefrontDataChanged();
+      notify(`${item.title} lookbook photo updated live.`);
+    } else {
+      notify('Could not update lookbook photo.');
     }
   };
 
@@ -1008,16 +1136,30 @@ export function AdminDashboard({
                         New inquiries · Newsletter signups
                       </span>
                     </div>
-                    <div className="bg-white border border-neutral-200 p-5">
-                      <span className="text-xs font-medium text-[#6C757D]">Low Stock Items</span>
-                      <p className="text-2xl font-bold text-amber-700 tabular-nums mt-1">
-                        {metrics.lowStockProducts.length}
-                      </p>
-                      <span className="text-[11px] text-[#6C757D] mt-1 block">
-                        {settingsForm?.showcaseOnlyMode
-                          ? 'Showcase Mode Active'
-                          : `${formatBDT(metrics.totalRevenue)} Revenue`}
-                      </span>
+                    <div className="bg-white border border-neutral-200 p-5 flex flex-col justify-between">
+                      <div>
+                        <span className="text-xs font-medium text-[#6C757D]">Low Stock Items</span>
+                        <p className="text-2xl font-bold text-amber-700 tabular-nums mt-1">
+                          {metrics.lowStockProducts.length}
+                        </p>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 mt-2">
+                        <span className="text-[11px] text-[#6C757D]">
+                          {settingsForm?.showcaseOnlyMode
+                            ? 'Showcase Mode'
+                            : `${formatBDT(metrics.totalRevenue)} Revenue`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPhotoStudioSection('all');
+                            setActiveTab('cms');
+                          }}
+                          className="text-[11px] font-bold uppercase tracking-wider text-[#8B1E24] hover:underline"
+                        >
+                          Edit All Photos →
+                        </button>
+                      </div>
                     </div>
                   </div>
 
@@ -1226,7 +1368,671 @@ export function AdminDashboard({
 
               {/* TAB 3: SUPER ADMIN SETTINGS */}
               {activeTab === 'cms' && settingsForm && (
-                <div className="space-y-6 max-w-4xl">
+                <div className="space-y-6 max-w-5xl">
+                  {/* UNIFIED ALL-WEBSITE PHOTOS STUDIO */}
+                  <div className="bg-white border border-neutral-200 p-6 space-y-5">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-neutral-200 pb-4">
+                      <div>
+                        <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#8B1E24] flex items-center gap-1.5">
+                          <Camera className="w-3.5 h-3.5" /> Website Photos Manager
+                        </p>
+                        <h3 className="text-base font-bold text-[#1E1E24] mt-0.5">
+                          Change Any Photo Across the Entire Website
+                        </h3>
+                        <p className="text-xs text-[#6C757D] mt-0.5">
+                          Upload from your device (auto-resized), paste a URL, or pick a studio preset.
+                          Every photo change publishes live immediately.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          { id: 'all', label: 'All Website Photos' },
+                          { id: 'pages', label: 'Pages, Logo & Banners' },
+                          { id: 'faces', label: 'Face Photos (About Page)' },
+                          { id: 'categories', label: 'Category & Category Page' },
+                          { id: 'catalog', label: 'Products & Lookbook' },
+                        ] as const
+                      ).map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setPhotoStudioSection(tab.id)}
+                          className={`px-3.5 py-2 text-xs font-semibold border transition-colors ${
+                            photoStudioSection === tab.id
+                              ? 'bg-[#8B1E24] text-white border-[#8B1E24]'
+                              : 'bg-[#F8F9FA] text-[#1E1E24] border-neutral-300 hover:border-[#8B1E24]'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* 1. PAGES, LOGO & SECTION BANNERS */}
+                    {(photoStudioSection === 'all' || photoStudioSection === 'pages') && (
+                      <div className="space-y-3 pt-2">
+                        <h4 className="text-xs font-bold uppercase tracking-[0.14em] text-[#1E1E24] flex items-center gap-2">
+                          <ImageIcon className="w-4 h-4 text-[#8B1E24]" />
+                          Pages, Logo &amp; Showroom Banners
+                        </h4>
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                          {(
+                            [
+                              {
+                                key: 'logoUrl' as const,
+                                title: 'Website Header Logo',
+                                hint: 'Shown in top navigation bar (auto-fits size)',
+                                contain: true,
+                              },
+                              {
+                                key: 'heroImageUrl' as const,
+                                title: 'Homepage Hero Photo',
+                                hint: 'Main welcome banner on the Home page',
+                              },
+                              {
+                                key: 'saleImageUrl' as const,
+                                title: 'Homepage "Our Legacy" Photo',
+                                hint: '1983 heritage showroom feature on Home page',
+                              },
+                              {
+                                key: 'aboutHeroImageUrl' as const,
+                                title: 'About Us Page Showroom Photo',
+                                hint: 'Top right showcase image on the About Us page',
+                              },
+                              {
+                                key: 'shopBannerImageUrl' as const,
+                                title: 'Category Page Default Banner',
+                                hint: 'Banner shown for All Categories & New Arrivals',
+                              },
+                              {
+                                key: 'contactHeroImageUrl' as const,
+                                title: 'Contact Us Page Showroom Photo',
+                                hint: 'Showroom hero photo on the Contact Us page',
+                              },
+                              {
+                                key: 'footerPromoImageUrl' as const,
+                                title: 'Footer Featured Card Photo',
+                                hint: 'Featured collection thumbnail in the Footer',
+                              },
+                            ] as Array<{
+                              key:
+                                | 'logoUrl'
+                                | 'heroImageUrl'
+                                | 'saleImageUrl'
+                                | 'aboutHeroImageUrl'
+                                | 'shopBannerImageUrl'
+                                | 'contactHeroImageUrl'
+                                | 'footerPromoImageUrl';
+                              title: string;
+                              hint: string;
+                              contain?: boolean;
+                            }>
+                          ).map((slot) => {
+                            const currentVal = settingsForm[slot.key] || '';
+                            const draftKey = `setting-${slot.key}`;
+                            const inputVal =
+                              draftUrls[draftKey] !== undefined ? draftUrls[draftKey] : currentVal;
+
+                            return (
+                              <div
+                                key={slot.key}
+                                className="border border-neutral-200 bg-[#F8F9FA] p-3.5 flex flex-col justify-between gap-3"
+                              >
+                                <div className="space-y-2">
+                                  <div>
+                                    <p className="text-xs font-bold text-[#1E1E24]">{slot.title}</p>
+                                    <p className="text-[11px] text-[#6C757D]">{slot.hint}</p>
+                                  </div>
+                                  <div className="aspect-[16/9] bg-white border border-neutral-200 overflow-hidden flex items-center justify-center">
+                                    {currentVal ? (
+                                      <img
+                                        src={currentVal}
+                                        alt={slot.title}
+                                        className={`w-full h-full ${
+                                          slot.contain
+                                            ? 'object-contain p-3'
+                                            : 'object-cover object-center'
+                                        }`}
+                                      />
+                                    ) : (
+                                      <span className="text-[11px] text-[#6C757D]">
+                                        No Photo Set
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="space-y-2">
+                                  <div className="flex gap-1.5">
+                                    <label className="flex-1 py-1.5 px-2.5 bg-[#1E1E24] hover:bg-[#8B1E24] text-white text-[11px] font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors">
+                                      <Upload className="w-3 h-3" />
+                                      <span>{uploadingImage ? 'Uploading...' : 'Upload Photo'}</span>
+                                      <input
+                                        type="file"
+                                        accept="image/*"
+                                        className="hidden"
+                                        onChange={(e) =>
+                                          handleImageFileUpload(e, async (url) => {
+                                            setDraftUrls((prev) => {
+                                              const next = { ...prev };
+                                              delete next[draftKey];
+                                              return next;
+                                            });
+                                            await persistSettingsUpdate(
+                                              (cur) => ({ ...cur, [slot.key]: url }),
+                                              `${slot.title} updated live.`
+                                            );
+                                          })
+                                        }
+                                      />
+                                    </label>
+                                    {currentVal && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setDraftUrls((prev) => {
+                                            const next = { ...prev };
+                                            delete next[draftKey];
+                                            return next;
+                                          });
+                                          void persistSettingsUpdate(
+                                            (cur) => ({ ...cur, [slot.key]: '' }),
+                                            `${slot.title} cleared.`
+                                          );
+                                        }}
+                                        className="px-2.5 py-1.5 bg-white border border-neutral-300 text-[11px] text-[#6C757D] hover:text-[#8B1E24]"
+                                      >
+                                        Clear
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  <div className="flex gap-1.5">
+                                    <input
+                                      type="text"
+                                      value={inputVal}
+                                      onChange={(e) =>
+                                        setDraftUrls((prev) => ({
+                                          ...prev,
+                                          [draftKey]: e.target.value,
+                                        }))
+                                      }
+                                      placeholder="/uploads/... or https://..."
+                                      className="flex-1 min-w-0 px-2 py-1.5 bg-white border border-neutral-300 text-[11px] font-mono"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void persistSettingsUpdate(
+                                          (cur) => ({ ...cur, [slot.key]: inputVal.trim() }),
+                                          `${slot.title} saved live.`
+                                        )
+                                      }
+                                      className="px-2.5 py-1.5 bg-white border border-[#1E1E24] text-[11px] font-semibold text-[#1E1E24] hover:bg-[#1E1E24] hover:text-white"
+                                    >
+                                      Apply
+                                    </button>
+                                  </div>
+
+                                  {!slot.contain && (
+                                    <div className="flex flex-wrap gap-1">
+                                      {STUDIO_PRESET_IMAGES.slice(0, 3).map((preset) => (
+                                        <button
+                                          key={preset.url}
+                                          type="button"
+                                          onClick={() =>
+                                            void persistSettingsUpdate(
+                                              (cur) => ({ ...cur, [slot.key]: preset.url }),
+                                              `${slot.title} updated live.`
+                                            )
+                                          }
+                                          className="px-1.5 py-0.5 bg-white border border-neutral-300 text-[10px] text-[#6C757D] hover:border-[#8B1E24] hover:text-[#1E1E24]"
+                                        >
+                                          {preset.label.split(' ')[0]}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 2. FACE PHOTOS (ABOUT US LEADERSHIP & TEAM) */}
+                    {(photoStudioSection === 'all' || photoStudioSection === 'faces') && (
+                      <div className="space-y-3 pt-4 border-t border-neutral-200">
+                        <h4 className="text-xs font-bold uppercase tracking-[0.14em] text-[#1E1E24]">
+                          Face Photos — Chairman, Director &amp; Team (About Us Page)
+                        </h4>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                          {(settingsForm.leadershipTeam || []).map((member, idx) => {
+                            const draftKey = `face-${member.id}`;
+                            const inputVal =
+                              draftUrls[draftKey] !== undefined
+                                ? draftUrls[draftKey]
+                                : member.photoUrl || '';
+
+                            return (
+                              <div
+                                key={member.id}
+                                className="border border-neutral-200 bg-[#F8F9FA] p-3.5 flex flex-col justify-between gap-3"
+                              >
+                                <div className="space-y-2">
+                                  <div className="aspect-square bg-white border border-neutral-200 overflow-hidden flex items-center justify-center">
+                                    {member.photoUrl ? (
+                                      <img
+                                        src={member.photoUrl}
+                                        alt={member.name}
+                                        className="w-full h-full object-cover object-top"
+                                      />
+                                    ) : (
+                                      <span className="text-[11px] text-[#6C757D] text-center px-2">
+                                        Monogram Fallback ({member.name.slice(0, 2)})
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div>
+                                    <p className="text-xs font-bold text-[#1E1E24] truncate">
+                                      {member.name}
+                                    </p>
+                                    <p className="text-[11px] text-[#8B1E24] truncate">
+                                      {member.role}
+                                    </p>
+                                  </div>
+                                </div>
+
+                                <div className="space-y-2">
+                                  <div className="flex gap-1.5">
+                                    <label className="flex-1 py-1.5 px-2 bg-[#1E1E24] hover:bg-[#8B1E24] text-white text-[11px] font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors">
+                                      <Upload className="w-3 h-3" />
+                                      <span>
+                                        {uploadingImage ? 'Uploading...' : 'Upload Face Photo'}
+                                      </span>
+                                      <input
+                                        type="file"
+                                        accept="image/*"
+                                        className="hidden"
+                                        onChange={(e) =>
+                                          handleImageFileUpload(e, async (url) => {
+                                            setDraftUrls((prev) => {
+                                              const next = { ...prev };
+                                              delete next[draftKey];
+                                              return next;
+                                            });
+                                            await persistSettingsUpdate((cur) => {
+                                              const nextTeam = [...(cur.leadershipTeam || [])];
+                                              nextTeam[idx] = { ...nextTeam[idx], photoUrl: url };
+                                              return { ...cur, leadershipTeam: nextTeam };
+                                            }, `${member.name}'s face photo updated live.`);
+                                          })
+                                        }
+                                      />
+                                    </label>
+                                    {member.photoUrl && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void persistSettingsUpdate((cur) => {
+                                            const nextTeam = [...(cur.leadershipTeam || [])];
+                                            nextTeam[idx] = { ...nextTeam[idx], photoUrl: '' };
+                                            return { ...cur, leadershipTeam: nextTeam };
+                                          }, `${member.name}'s photo removed.`)
+                                        }
+                                        className="px-2 py-1.5 bg-white border border-neutral-300 text-[11px] text-[#6C757D] hover:text-[#8B1E24]"
+                                      >
+                                        Clear
+                                      </button>
+                                    )}
+                                  </div>
+                                  <div className="flex gap-1.5">
+                                    <input
+                                      type="text"
+                                      value={inputVal}
+                                      onChange={(e) =>
+                                        setDraftUrls((prev) => ({
+                                          ...prev,
+                                          [draftKey]: e.target.value,
+                                        }))
+                                      }
+                                      placeholder="Face photo URL..."
+                                      className="flex-1 min-w-0 px-2 py-1.5 bg-white border border-neutral-300 text-[11px] font-mono"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void persistSettingsUpdate((cur) => {
+                                          const nextTeam = [...(cur.leadershipTeam || [])];
+                                          nextTeam[idx] = {
+                                            ...nextTeam[idx],
+                                            photoUrl: inputVal.trim(),
+                                          };
+                                          return { ...cur, leadershipTeam: nextTeam };
+                                        }, `${member.name}'s face photo saved live.`)
+                                      }
+                                      className="px-2 py-1.5 bg-white border border-[#1E1E24] text-[11px] font-semibold text-[#1E1E24] hover:bg-[#1E1E24] hover:text-white"
+                                    >
+                                      Apply
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 3. CATEGORY & CATEGORY PAGE PHOTOS */}
+                    {(photoStudioSection === 'all' || photoStudioSection === 'categories') && (
+                      <div className="space-y-3 pt-4 border-t border-neutral-200">
+                        <h4 className="text-xs font-bold uppercase tracking-[0.14em] text-[#1E1E24]">
+                          Category Photos (Homepage Grid &amp; Category Page Header)
+                        </h4>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                          {categories.map((cat) => {
+                            const draftKey = `cat-${cat.id}`;
+                            const inputVal =
+                              draftUrls[draftKey] !== undefined
+                                ? draftUrls[draftKey]
+                                : cat.imageUrl || '';
+
+                            return (
+                              <div
+                                key={cat.id}
+                                className="border border-neutral-200 bg-[#F8F9FA] p-3.5 flex flex-col justify-between gap-3"
+                              >
+                                <div className="space-y-2">
+                                  <div className="aspect-[4/3] bg-white border border-neutral-200 overflow-hidden flex items-center justify-center">
+                                    {cat.imageUrl ? (
+                                      <img
+                                        src={cat.imageUrl}
+                                        alt={cat.name}
+                                        className="w-full h-full object-cover"
+                                      />
+                                    ) : (
+                                      <span className="text-[11px] text-[#6C757D]">
+                                        No Category Photo
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div>
+                                    <p className="text-xs font-bold text-[#1E1E24] truncate">
+                                      {cat.name}
+                                    </p>
+                                    <p className="text-[11px] font-mono text-[#6C757D]">
+                                      /{cat.slug}
+                                    </p>
+                                  </div>
+                                </div>
+
+                                <div className="space-y-2">
+                                  <div className="flex gap-1.5">
+                                    <label className="flex-1 py-1.5 px-2 bg-[#1E1E24] hover:bg-[#8B1E24] text-white text-[11px] font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors">
+                                      <Upload className="w-3 h-3" />
+                                      <span>{uploadingImage ? 'Uploading...' : 'Upload Photo'}</span>
+                                      <input
+                                        type="file"
+                                        accept="image/*"
+                                        className="hidden"
+                                        onChange={(e) =>
+                                          handleImageFileUpload(e, async (url) => {
+                                            setDraftUrls((prev) => {
+                                              const next = { ...prev };
+                                              delete next[draftKey];
+                                              return next;
+                                            });
+                                            await quickSaveCategoryPhoto(cat, url);
+                                          })
+                                        }
+                                      />
+                                    </label>
+                                    {cat.imageUrl && (
+                                      <button
+                                        type="button"
+                                        onClick={() => void quickSaveCategoryPhoto(cat, '')}
+                                        className="px-2 py-1.5 bg-white border border-neutral-300 text-[11px] text-[#6C757D] hover:text-[#8B1E24]"
+                                      >
+                                        Clear
+                                      </button>
+                                    )}
+                                  </div>
+                                  <div className="flex gap-1.5">
+                                    <input
+                                      type="text"
+                                      value={inputVal}
+                                      onChange={(e) =>
+                                        setDraftUrls((prev) => ({
+                                          ...prev,
+                                          [draftKey]: e.target.value,
+                                        }))
+                                      }
+                                      placeholder="/uploads/... or URL"
+                                      className="flex-1 min-w-0 px-2 py-1.5 bg-white border border-neutral-300 text-[11px] font-mono"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void quickSaveCategoryPhoto(cat, inputVal.trim())
+                                      }
+                                      className="px-2 py-1.5 bg-white border border-[#1E1E24] text-[11px] font-semibold text-[#1E1E24] hover:bg-[#1E1E24] hover:text-white"
+                                    >
+                                      Apply
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 4. PRODUCT & LOOKBOOK PHOTOS */}
+                    {(photoStudioSection === 'all' || photoStudioSection === 'catalog') && (
+                      <div className="space-y-4 pt-4 border-t border-neutral-200">
+                        <div>
+                          <h4 className="text-xs font-bold uppercase tracking-[0.14em] text-[#1E1E24]">
+                            Product Photos ({products.length}) &amp; Digital Lookbook Swatches (
+                            {catalogue.length})
+                          </h4>
+                          <p className="text-[11px] text-[#6C757D] mt-0.5">
+                            Instantly replace any product card photo or fabric lookbook photo.
+                          </p>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                          {products.map((p) => {
+                            const draftKey = `prod-${p.id}`;
+                            const inputVal =
+                              draftUrls[draftKey] !== undefined
+                                ? draftUrls[draftKey]
+                                : p.imageUrl || '';
+
+                            return (
+                              <div
+                                key={p.id}
+                                className="border border-neutral-200 bg-[#F8F9FA] p-3 flex flex-col justify-between gap-2.5"
+                              >
+                                <div className="space-y-2">
+                                  <div className="aspect-[4/3] bg-white border border-neutral-200 overflow-hidden">
+                                    <ProductVisual
+                                      imageUrl={p.imageUrl}
+                                      artworkKey={p.artworkKey}
+                                      name={p.name}
+                                    />
+                                  </div>
+                                  <div>
+                                    <p className="text-xs font-bold text-[#1E1E24] truncate">
+                                      {p.name}
+                                    </p>
+                                    <p className="text-[10px] font-mono text-[#6C757D]">
+                                      {p.sku} · {formatCategoryLabel(p.category, categories)}
+                                    </p>
+                                  </div>
+                                </div>
+
+                                <div className="space-y-1.5">
+                                  <label className="w-full py-1.5 px-2 bg-[#1E1E24] hover:bg-[#8B1E24] text-white text-[11px] font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors">
+                                    <Upload className="w-3 h-3" />
+                                    <span>
+                                      {uploadingImage ? 'Uploading...' : 'Change Product Photo'}
+                                    </span>
+                                    <input
+                                      type="file"
+                                      accept="image/*"
+                                      className="hidden"
+                                      onChange={(e) =>
+                                        handleImageFileUpload(e, async (url) => {
+                                          setDraftUrls((prev) => {
+                                            const next = { ...prev };
+                                            delete next[draftKey];
+                                            return next;
+                                          });
+                                          await quickSaveProductPhoto(p, url);
+                                        })
+                                      }
+                                    />
+                                  </label>
+                                  <div className="flex gap-1">
+                                    <input
+                                      type="text"
+                                      value={inputVal}
+                                      onChange={(e) =>
+                                        setDraftUrls((prev) => ({
+                                          ...prev,
+                                          [draftKey]: e.target.value,
+                                        }))
+                                      }
+                                      placeholder="Photo URL..."
+                                      className="flex-1 min-w-0 px-2 py-1 bg-white border border-neutral-300 text-[10px] font-mono"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void quickSaveProductPhoto(p, inputVal.trim())
+                                      }
+                                      className="px-2 py-1 bg-white border border-[#1E1E24] text-[10px] font-semibold hover:bg-[#1E1E24] hover:text-white"
+                                    >
+                                      Apply
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {catalogue.length > 0 && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 pt-2">
+                            {catalogue.map((item) => {
+                              const draftKey = `catlog-${item.id}`;
+                              const inputVal =
+                                draftUrls[draftKey] !== undefined
+                                  ? draftUrls[draftKey]
+                                  : item.imageUrl || '';
+
+                              return (
+                                <div
+                                  key={item.id}
+                                  className="border border-neutral-200 bg-white p-3 flex flex-col justify-between gap-2.5"
+                                >
+                                  <div className="space-y-2">
+                                    <div className="aspect-[16/10] border border-neutral-200 overflow-hidden bg-[#F8F9FA]">
+                                      {item.imageUrl ? (
+                                        <img
+                                          src={item.imageUrl}
+                                          alt={item.title}
+                                          className="w-full h-full object-cover"
+                                        />
+                                      ) : (
+                                        <div
+                                          className="w-full h-full flex items-center justify-center text-[10px] font-mono text-white/80"
+                                          style={{ backgroundColor: item.colorHex || '#243142' }}
+                                        >
+                                          Woven Swatch ({item.code})
+                                        </div>
+                                      )}
+                                    </div>
+                                    <div>
+                                      <p className="text-xs font-bold text-[#1E1E24] truncate">
+                                        {item.title}
+                                      </p>
+                                      <p className="text-[10px] font-mono text-[#6C757D]">
+                                        Lookbook · {item.code}
+                                      </p>
+                                    </div>
+                                  </div>
+
+                                  <div className="space-y-1.5">
+                                    <div className="flex gap-1">
+                                      <label className="flex-1 py-1.5 px-2 bg-[#1E1E24] hover:bg-[#8B1E24] text-white text-[11px] font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors">
+                                        <Upload className="w-3 h-3" />
+                                        <span>Upload Swatch Photo</span>
+                                        <input
+                                          type="file"
+                                          accept="image/*"
+                                          className="hidden"
+                                          onChange={(e) =>
+                                            handleImageFileUpload(e, async (url) => {
+                                              setDraftUrls((prev) => {
+                                                const next = { ...prev };
+                                                delete next[draftKey];
+                                                return next;
+                                              });
+                                              await quickSaveCataloguePhoto(item, url);
+                                            })
+                                          }
+                                        />
+                                      </label>
+                                      {item.imageUrl && (
+                                        <button
+                                          type="button"
+                                          onClick={() => void quickSaveCataloguePhoto(item, '')}
+                                          className="px-2 py-1 bg-white border border-neutral-300 text-[10px] text-[#6C757D] hover:text-[#8B1E24]"
+                                        >
+                                          Clear
+                                        </button>
+                                      )}
+                                    </div>
+                                    <div className="flex gap-1">
+                                      <input
+                                        type="text"
+                                        value={inputVal}
+                                        onChange={(e) =>
+                                          setDraftUrls((prev) => ({
+                                            ...prev,
+                                            [draftKey]: e.target.value,
+                                          }))
+                                        }
+                                        placeholder="Photo URL..."
+                                        className="flex-1 min-w-0 px-2 py-1 bg-white border border-neutral-300 text-[10px] font-mono"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void quickSaveCataloguePhoto(item, inputVal.trim())
+                                        }
+                                        className="px-2 py-1 bg-white border border-[#1E1E24] text-[10px] font-semibold hover:bg-[#1E1E24] hover:text-white"
+                                      >
+                                        Apply
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
                   {renderCategoryManager()}
 
                   <form onSubmit={handleSaveSettings} className="space-y-6">
@@ -2929,13 +3735,42 @@ export function AdminDashboard({
                 placeholder="Fabric description"
                 className="w-full px-3 py-2 border border-neutral-300 text-sm"
               />
-              <input
-                type="text"
-                value={catImageUrl}
-                onChange={(e) => setCatImageUrl(e.target.value)}
-                placeholder="Optional photo URL (leave blank for woven swatch)"
-                className="w-full px-3 py-2 border border-neutral-300 font-mono"
-              />
+              <div className="bg-[#F8F9FA] border border-neutral-200 p-3 space-y-2">
+                <label className="block font-semibold">
+                  Lookbook Fabric Photo (Upload, URL, or Leave Blank for Woven Swatch)
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="text"
+                    value={catImageUrl}
+                    onChange={(e) => setCatImageUrl(e.target.value)}
+                    placeholder="Optional photo URL (leave blank for woven swatch)"
+                    className="flex-1 min-w-[200px] px-3 py-2 bg-white border border-neutral-300 font-mono"
+                  />
+                  <label className="px-3.5 py-2 bg-[#1E1E24] text-white font-semibold cursor-pointer inline-flex items-center gap-1.5">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{uploadingImage ? 'Uploading...' : 'Upload Photo'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => handleImageFileUpload(e, (url) => setCatImageUrl(url))}
+                    />
+                  </label>
+                </div>
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {STUDIO_PRESET_IMAGES.map((preset) => (
+                    <button
+                      key={preset.url}
+                      type="button"
+                      onClick={() => setCatImageUrl(preset.url)}
+                      className="px-2 py-1 bg-white border border-neutral-300 text-[11px] hover:border-[#8B1E24]"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div className="pt-3 flex justify-end gap-2">
                 <button
                   type="button"
