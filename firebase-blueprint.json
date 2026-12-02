@@ -458,6 +458,33 @@
         "isPublished",
         "updatedAt"
       ]
+    },
+    "SiteMedia": {
+      "title": "SiteMedia",
+      "description": "Portable compressed raster photo or logo stored separately to keep storefront documents compact.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dataUrl": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 560000,
+          "pattern": "^data:image/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$"
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"]
+        },
+        "isPublished": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "dataUrl", "mimeType", "isPublished", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -504,6 +531,10 @@
     "/site_catalogue/{itemId}": {
       "schema": { "$ref": "#/entities/SiteCatalogueItem" },
       "description": "Published digital lookbook fabric swatches."
+    },
+    "/site_media/{mediaId}": {
+      "schema": { "$ref": "#/entities/SiteMedia" },
+      "description": "Published compressed storefront images (logos, banners, leadership portraits, category & product photos)."
     }
   }
 }

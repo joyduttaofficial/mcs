@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import {
@@ -47,6 +48,8 @@ import {
 } from './server/db.ts';
 import type { OrderStatus, ProductCategory, SiteSettings } from './src/types/store.ts';
 
+const ROOT_DIR = import.meta.dirname ?? path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.resolve(ROOT_DIR, '.env') });
 dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
@@ -131,6 +134,15 @@ function sanitizeImageUrl(url: string): string {
   if (trimmed.startsWith('/src/assets/images/') || trimmed.startsWith('/uploads/')) {
     return trimmed;
   }
+  if (/^media:\/\/[a-zA-Z0-9_\-]+$/.test(trimmed)) {
+    return trimmed;
+  }
+  if (
+    trimmed.length <= 650000 &&
+    /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(trimmed)
+  ) {
+    return trimmed;
+  }
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
@@ -151,7 +163,8 @@ function slugify(text: string): string {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '6mb' }));
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '15mb' }));
 
   app.use(
     '/uploads',
@@ -909,22 +922,53 @@ async function startServer() {
   });
 
   // Vite middleware in dev, static serving in production
-  if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
+  const distDir = path.resolve(ROOT_DIR, 'dist');
+  const indexHtmlPath = path.resolve(distDir, 'index.html');
+
+  const mountProductionStatic = () => {
     app.use('/api/*', (_req, res) => {
       res.status(404).json({ error: 'API route not found.' });
     });
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        maxAge: '1h',
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
-      res.sendFile(path.resolve(distDir, 'index.html'));
+      if (!fs.existsSync(indexHtmlPath)) {
+        res
+          .status(503)
+          .send('Production frontend build missing. Run `npm run build` before starting.');
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(indexHtmlPath);
     });
+  };
+
+  if (process.env.NODE_ENV !== 'production') {
+    try {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    } catch (err) {
+      if (fs.existsSync(indexHtmlPath)) {
+        console.warn('Vite unavailable in runtime environment; serving built dist/ bundle.', err);
+        mountProductionStatic();
+      } else {
+        throw err;
+      }
+    }
+  } else {
+    mountProductionStatic();
   }
 
   app.listen(PORT, '0.0.0.0', () => {

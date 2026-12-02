@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -17,12 +18,15 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   onSnapshot,
   orderBy,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  type DocumentReference,
+  type DocumentSnapshot,
 } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
 import type { Product } from '../types/store';
@@ -86,6 +90,20 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 const BOOTSTRAPPED_ADMIN_EMAIL = 'joydutta398878@gmail.com';
 
+async function getServerDocWithOfflineFallback(
+  ref: DocumentReference
+): Promise<DocumentSnapshot> {
+  try {
+    return await getDocFromServer(ref);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message.toLowerCase() : '';
+    if (msg.includes('offline') || msg.includes('unavailable')) {
+      return await getDoc(ref);
+    }
+    throw err;
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -97,27 +115,42 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [cloudWishlistIds, setCloudWishlistIds] = useState<number[]>([]);
   const [cloudInquiries, setCloudInquiries] = useState<CloudInquiryItem[]>([]);
   const [userDocReady, setUserDocReady] = useState(false);
+  const inFlightEnsureRef = useRef<Map<string, Promise<void>>>(new Map());
 
   const ensurePatronDocuments = useCallback(async (firebaseUser: User) => {
     if (!firebaseUser.emailVerified || !isValidDocumentId(firebaseUser.uid)) {
       return;
     }
 
-    const userPath = `users/${firebaseUser.uid}`;
-    const userRef = doc(db, 'users', firebaseUser.uid);
+    const existingPromise = inFlightEnsureRef.current.get(firebaseUser.uid);
+    if (existingPromise) {
+      return await existingPromise;
+    }
 
-    const safeDisplayName =
-      clampString(
-        firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Patron',
-        BLUEPRINT_LIMITS.userAccount.displayNameMax
-      ) || 'Patron';
-    const safePhoto = firebaseUser.photoURL
-      ? clampString(firebaseUser.photoURL, BLUEPRINT_LIMITS.userAccount.photoUrlMax)
-      : '';
+    const task = (async () => {
+      // Ensure Firebase Auth ID token is ready before issuing Firestore reads/writes
+      await firebaseUser.getIdToken();
 
-    try {
-      const existing = await getDoc(userRef);
-      if (!existing.exists()) {
+      const userPath = `users/${firebaseUser.uid}`;
+      const userRef = doc(db, 'users', firebaseUser.uid);
+
+      const safeDisplayName =
+        clampString(
+          firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Patron',
+          BLUEPRINT_LIMITS.userAccount.displayNameMax
+        ) || 'Patron';
+      const safePhoto = firebaseUser.photoURL
+        ? clampString(firebaseUser.photoURL, BLUEPRINT_LIMITS.userAccount.photoUrlMax)
+        : '';
+
+      let existingUserSnap: DocumentSnapshot | null = null;
+      try {
+        existingUserSnap = await getServerDocWithOfflineFallback(userRef);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.GET, userPath);
+      }
+
+      if (existingUserSnap && !existingUserSnap.exists()) {
         const accountPayload: Record<string, unknown> = {
           uid: firebaseUser.uid,
           displayName: safeDisplayName,
@@ -125,18 +158,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           updatedAt: serverTimestamp(),
         };
         if (safePhoto) accountPayload.photoUrl = safePhoto;
-        await setDoc(userRef, accountPayload);
+        try {
+          await setDoc(userRef, accountPayload);
+        } catch (error) {
+          // If a concurrent session/tab created the doc first, setDoc is evaluated as update and denied.
+          // Re-check server state before failing.
+          const recheck = await getServerDocWithOfflineFallback(userRef).catch(() => null);
+          if (!recheck || !recheck.exists()) {
+            handleFirestoreError(error, OperationType.WRITE, userPath);
+          }
+        }
       }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, userPath);
-    }
 
-    const privatePath = `users/${firebaseUser.uid}/private/contact`;
-    const privateRef = doc(db, 'users', firebaseUser.uid, 'private', 'contact');
+      const privatePath = `users/${firebaseUser.uid}/private/contact`;
+      const privateRef = doc(db, 'users', firebaseUser.uid, 'private', 'contact');
 
-    try {
-      const existingPrivate = await getDoc(privateRef);
-      if (!existingPrivate.exists()) {
+      let existingPrivateSnap: DocumentSnapshot | null = null;
+      try {
+        existingPrivateSnap = await getServerDocWithOfflineFallback(privateRef);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.GET, privatePath);
+      }
+
+      if (existingPrivateSnap && !existingPrivateSnap.exists()) {
         const privatePayload: Record<string, unknown> = {
           uid: firebaseUser.uid,
           updatedAt: serverTimestamp(),
@@ -147,28 +191,40 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             BLUEPRINT_LIMITS.userPrivate.emailMax
           );
         }
-        await setDoc(privateRef, privatePayload);
+        try {
+          await setDoc(privateRef, privatePayload);
+        } catch (error) {
+          const recheckPrivate = await getServerDocWithOfflineFallback(privateRef).catch(() => null);
+          if (!recheckPrivate || !recheckPrivate.exists()) {
+            handleFirestoreError(error, OperationType.WRITE, privatePath);
+          }
+        }
       }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, privatePath);
-    }
 
-    // Check admin status
-    if (
-      firebaseUser.emailVerified &&
-      firebaseUser.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL
-    ) {
-      setIsAdmin(true);
-    } else {
-      try {
-        const adminSnap = await getDoc(doc(db, 'admins', firebaseUser.uid));
-        setIsAdmin(adminSnap.exists());
-      } catch {
-        setIsAdmin(false);
+      // Check admin status
+      if (
+        firebaseUser.emailVerified &&
+        firebaseUser.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL
+      ) {
+        setIsAdmin(true);
+      } else {
+        try {
+          const adminSnap = await getServerDocWithOfflineFallback(
+            doc(db, 'admins', firebaseUser.uid)
+          );
+          setIsAdmin(adminSnap.exists());
+        } catch {
+          setIsAdmin(false);
+        }
       }
-    }
 
-    setUserDocReady(true);
+      setUserDocReady(true);
+    })().finally(() => {
+      inFlightEnsureRef.current.delete(firebaseUser.uid);
+    });
+
+    inFlightEnsureRef.current.set(firebaseUser.uid, task);
+    return await task;
   }, []);
 
   useEffect(() => {
@@ -184,7 +240,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setUserDocReady(false);
         return;
       }
-      void ensurePatronDocuments(firebaseUser);
+      void ensurePatronDocuments(firebaseUser).catch((err) => {
+        setAuthError(
+          err instanceof Error && !err.message.startsWith('{')
+            ? err.message
+            : 'Unable to sync your patron profile right now. Please try signing in again.'
+        );
+      });
     });
 
     return () => unsubscribe();

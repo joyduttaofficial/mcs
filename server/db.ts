@@ -1,6 +1,8 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 import type {
   Branch,
   CatalogueItem,
@@ -18,22 +20,40 @@ import type {
   SiteSettings,
 } from '../src/types/store.ts';
 
-let dataDir = path.resolve(process.cwd(), 'data');
-try {
-  if (!fs.existsSync(dataDir)) {
-    fs.mkdirSync(dataDir, { recursive: true });
-  }
-} catch {
-  dataDir = path.resolve('/tmp', 'mcs-data');
-  if (!fs.existsSync(dataDir)) {
-    fs.mkdirSync(dataDir, { recursive: true });
-  }
-}
-export const uploadsDir = path.resolve(dataDir, 'uploads');
+const SERVER_DIR = import.meta.dirname ?? path.dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = path.resolve(SERVER_DIR, '..');
 
-if (!fs.existsSync(uploadsDir)) {
-  fs.mkdirSync(uploadsDir, { recursive: true });
+function resolveWritableDataDirs(): { dataDir: string; uploadsDir: string } {
+  const candidates = [
+    path.resolve(ROOT_DIR, 'data'),
+    path.resolve(process.cwd(), 'data'),
+    path.resolve(os.tmpdir(), 'mcs-data'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (!fs.existsSync(candidate)) {
+        fs.mkdirSync(candidate, { recursive: true });
+      }
+      fs.accessSync(candidate, fs.constants.W_OK);
+      const uploads = path.resolve(candidate, 'uploads');
+      if (!fs.existsSync(uploads)) {
+        fs.mkdirSync(uploads, { recursive: true });
+      }
+      fs.accessSync(uploads, fs.constants.W_OK);
+      return { dataDir: candidate, uploadsDir: uploads };
+    } catch {
+      continue;
+    }
+  }
+  const fallback = path.resolve(os.tmpdir(), 'mcs-data');
+  const fallbackUploads = path.resolve(fallback, 'uploads');
+  fs.mkdirSync(fallbackUploads, { recursive: true });
+  return { dataDir: fallback, uploadsDir: fallbackUploads };
 }
+
+const resolvedDirs = resolveWritableDataDirs();
+const dataDir = resolvedDirs.dataDir;
+export const uploadsDir = resolvedDirs.uploadsDir;
 
 const dbPath = path.resolve(dataDir, 'modern_cloth_store.db');
 export const db = new DatabaseSync(dbPath);

@@ -524,6 +524,23 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidSiteMedia(data, mediaId) {
+      return data.keys().hasAll(['id', 'dataUrl', 'mimeType', 'isPublished', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'dataUrl', 'mimeType', 'isPublished', 'createdAt', 'updatedAt'])
+        && data.id is string
+        && data.id == mediaId
+        && isValidId(data.id)
+        && data.dataUrl is string
+        && data.dataUrl.size() >= 20
+        && data.dataUrl.size() <= 560000
+        && data.dataUrl.matches('^data:image/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$')
+        && data.mimeType is string
+        && data.mimeType in ['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif']
+        && data.isPublished is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ---------------------------------------------------------
     // Collection Rules
     // ---------------------------------------------------------
@@ -721,6 +738,29 @@ service cloud.firestore {
           'updatedAt'
         ]);
       allow delete: if isValidId(itemId) && isAdmin();
+    }
+
+    match /site_media/{mediaId} {
+      allow get: if isValidId(mediaId) && (existing().isPublished == true || isAdmin());
+      allow list: if existing().isPublished == true || isBootstrappedAdmin();
+      allow create: if isValidId(mediaId)
+        && isAdmin()
+        && isValidSiteMedia(incoming(), mediaId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(mediaId)
+        && isAdmin()
+        && isValidSiteMedia(incoming(), mediaId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'dataUrl',
+          'mimeType',
+          'isPublished',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(mediaId) && isAdmin();
     }
 
     match /users/{userId} {

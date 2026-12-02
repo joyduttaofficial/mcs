@@ -106,39 +106,81 @@ export default function App() {
   );
 
   const loadStorefront = useCallback(async () => {
-    try {
-      const res = await fetch('/api/storefront', { cache: 'no-store' });
-      if (isJsonResponse(res)) {
-        const data = await res.json();
-        if (data && data.settings) {
-          applyStorefrontData({
-            settings: data.settings,
-            categories: data.categories || [],
-            products: data.products || [],
-            branches: data.branches || [],
-            catalogue: data.catalogue || [],
-            reviews: data.reviews || [],
-          });
-          return;
-        }
-      }
-    } catch {
-      // Express server unavailable (e.g. static Vercel hosting) -> fall through to Cloud Firestore
+    const [expressRes, cloudRes] = await Promise.allSettled([
+      (async () => {
+        const res = await fetch('/api/storefront', { cache: 'no-store' });
+        if (!isJsonResponse(res)) return null;
+        const data = (await res.json()) as {
+          settings?: SiteSettings;
+          categories?: CategoryItem[];
+          products?: Product[];
+          branches?: Branch[];
+          catalogue?: CatalogueItem[];
+          reviews?: CustomerReview[];
+        };
+        return data && data.settings ? data : null;
+      })(),
+      loadCloudStorefront(),
+    ]);
+
+    const expressData = expressRes.status === 'fulfilled' ? expressRes.value : null;
+    const cloudData = cloudRes.status === 'fulfilled' ? cloudRes.value : null;
+
+    const settingsVal = cloudData?.hasCloudSettings
+      ? cloudData.settings
+      : expressData?.settings || DEFAULT_STOREFRONT_SETTINGS;
+
+    const categoriesVal = cloudData?.hasCloudCategories
+      ? cloudData.categories
+      : expressData?.categories?.length
+        ? expressData.categories
+        : DEFAULT_CATEGORIES;
+
+    const productsVal = cloudData?.hasCloudProducts
+      ? cloudData.products
+      : expressData?.products?.length
+        ? expressData.products
+        : DEFAULT_PRODUCTS;
+
+    const branchesVal = cloudData?.hasCloudBranches
+      ? cloudData.branches
+      : expressData?.branches?.length
+        ? expressData.branches
+        : DEFAULT_BRANCHES;
+
+    const catalogueVal = cloudData?.hasCloudCatalogue
+      ? cloudData.catalogue
+      : expressData?.catalogue?.length
+        ? expressData.catalogue
+        : DEFAULT_CATALOGUE;
+
+    const seenReviewKeys = new Set<string>();
+    const mergedReviews: CustomerReview[] = [];
+    const pushReview = (r: CustomerReview) => {
+      const key = `${r.customerName}::${r.title}::${r.comment}`;
+      if (seenReviewKeys.has(key)) return;
+      seenReviewKeys.add(key);
+      mergedReviews.push(r);
+    };
+
+    if (cloudData?.hasCloudReviews) {
+      cloudData.reviews.forEach(pushReview);
+    }
+    if (expressData?.reviews?.length) {
+      expressData.reviews.forEach(pushReview);
+    }
+    if (mergedReviews.length === 0) {
+      DEFAULT_REVIEWS.forEach(pushReview);
     }
 
-    try {
-      const cloud = await loadCloudStorefront();
-      applyStorefrontData(cloud);
-    } catch {
-      applyStorefrontData({
-        settings: DEFAULT_STOREFRONT_SETTINGS,
-        categories: DEFAULT_CATEGORIES,
-        products: DEFAULT_PRODUCTS,
-        branches: DEFAULT_BRANCHES,
-        catalogue: DEFAULT_CATALOGUE,
-        reviews: DEFAULT_REVIEWS,
-      });
-    }
+    applyStorefrontData({
+      settings: settingsVal,
+      categories: categoriesVal,
+      products: productsVal,
+      branches: branchesVal,
+      catalogue: catalogueVal,
+      reviews: mergedReviews,
+    });
   }, [applyStorefrontData]);
 
   useEffect(() => {

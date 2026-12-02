@@ -20,7 +20,7 @@ const rulesSource = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules
 
 test('Phase 0/1: Every blueprint Firestore collection has an explicit match block in firestore.rules', () => {
   const paths = Object.keys(blueprint.firestore);
-  assert.ok(paths.length >= 11, 'Expected all application & storefront CMS collections in blueprint');
+  assert.ok(paths.length >= 12, 'Expected all application & storefront CMS collections in blueprint');
   for (const colPath of paths) {
     const segment = colPath.split('/').filter(Boolean).slice(-2)[0];
     assert.ok(
@@ -63,9 +63,12 @@ test('Phase 0 Dirty Dozen Payloads: Blueprint maxLength constants match rules co
   const msgMax = blueprint.entities.PatronInquiry.properties.message.maxLength;
   const commentMax = blueprint.entities.PatronReview.properties.comment.maxLength;
   const prodNameMax = blueprint.entities.SiteProduct.properties.name.maxLength;
+  const mediaDataMax = blueprint.entities.SiteMedia.properties.dataUrl.maxLength;
 
   assert.ok(userMax && rulesSource.includes(`data.displayName.size() <= ${userMax}`));
   assert.ok(msgMax && rulesSource.includes(`data.message.size() <= ${msgMax}`));
   assert.ok(commentMax && rulesSource.includes(`data.comment.size() <= ${commentMax}`));
   assert.ok(prodNameMax && rulesSource.includes(`data.name.size() <= ${prodNameMax}`));
+  assert.ok(mediaDataMax && rulesSource.includes(`data.dataUrl.size() <= ${mediaDataMax}`));
+  assert.match(rulesSource, /png\|jpeg\|jpg\|webp\|gif/);
 });

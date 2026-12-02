@@ -14,9 +14,10 @@
    - `list` queries enforce `resource.data.isPublished == true || (isSignedIn() && (resource.data.authorId == request.auth.uid || isBootstrappedAdmin()))` with zero `get()`/`exists()` calls inside `allow list`.
 5. **Admin Registry (`/admins/{adminId}`)**:
    - Self-promotion is blocked. Only the bootstrapped verified admin (`joydutta398878@gmail.com` with `email_verified == true`) can create/delete admin entries or read `/admins` list.
-6. **Storefront CMS Collections (`/storefront/settings`, `/site_categories`, `/site_products`, `/site_branches`, `/site_catalogue`)**:
-   - Public visitors may read `storefront/settings` via `get` (only when `isPublished == true`) and query published catalog/category/branch/lookbook documents (`isPublished == true`), with `allow list: if false` on `/storefront/{docId}`.
-   - All creates, updates, and deletes on storefront CMS collections are restricted strictly to verified `isAdmin()` callers with field-level schema, bounded array/string sizes, immutable IDs, and `request.time` timestamp validation.
+6. **Storefront CMS Collections (`/storefront/settings`, `/site_categories`, `/site_products`, `/site_branches`, `/site_catalogue`, `/site_media`)**:
+   - Public visitors may read `storefront/settings` via `get` (only when `isPublished == true`) and query published catalog/category/branch/lookbook/media documents (`isPublished == true`), with `allow list: if false` on `/storefront/{docId}`.
+   - `/site_media/{mediaId}` stores individual compressed raster images (`png`, `jpeg`, `jpg`, `webp`, `gif` only — regex blocks SVG/HTML/script data URLs) up to 560,000 characters, keeping `storefront/settings` compact while serving all browsers cleanly.
+   - All creates, updates, and deletes on storefront CMS collections are restricted strictly to verified `isAdmin()` callers with field-level schema, bounded array/string sizes, immutable IDs/creation timestamps, and `request.time` timestamp validation.
 7. **Temporal & Volumetric Integrity**:
    - All `createdAt` fields must equal `request.time` on create and stay immutable (`incoming().createdAt == existing().createdAt`) on update.
    - All `updatedAt` fields must equal `request.time` on create and update.

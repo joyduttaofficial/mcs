@@ -42,7 +42,16 @@ export interface StorefrontPayload {
   catalogue: CatalogueItem[];
   reviews: CloudCustomerReview[];
   source: 'express' | 'cloud' | 'defaults';
+  hasCloudSettings?: boolean;
+  hasCloudCategories?: boolean;
+  hasCloudProducts?: boolean;
+  hasCloudBranches?: boolean;
+  hasCloudCatalogue?: boolean;
+  hasCloudReviews?: boolean;
 }
+
+const RASTER_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+const MEDIA_POINTER_PREFIX = 'media://';
 
 export function isJsonResponse(res: Response): boolean {
   const ct = (res.headers.get('content-type') || '').toLowerCase();
@@ -71,7 +80,12 @@ function toIsoDate(val: unknown): string {
   if (val instanceof Timestamp) {
     return val.toDate().toISOString();
   }
-  if (val && typeof val === 'object' && 'toDate' in val && typeof (val as { toDate: () => Date }).toDate === 'function') {
+  if (
+    val &&
+    typeof val === 'object' &&
+    'toDate' in val &&
+    typeof (val as { toDate: () => Date }).toDate === 'function'
+  ) {
     return (val as { toDate: () => Date }).toDate().toISOString();
   }
   if (typeof val === 'string' && val.trim()) {
@@ -88,34 +102,63 @@ function slugifyLower(input: string, fallback = 'item'): string {
   return clean || fallback;
 }
 
-export async function compressDataUrlForFirestore(
-  file: File,
-  maxChars = 68000
+function safeMediaId(input: string): string {
+  const clean = input.replace(/[^a-zA-Z0-9_\-]+/g, '_').replace(/^_+|_+$/g, '');
+  return (clean || `media_${Date.now()}`).slice(0, 110);
+}
+
+async function renderDataUrlWithinLimit(
+  rawDataUrl: string,
+  maxChars: number,
+  preserveTransparency: boolean
 ): Promise<string> {
-  const rawDataUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('Failed to read image file'));
-    reader.readAsDataURL(file);
-  });
-
-  if (rawDataUrl.length <= maxChars && file.type === 'image/svg+xml') {
-    return rawDataUrl;
-  }
-
   return await new Promise<string>((resolve) => {
     const img = new window.Image();
     img.onload = () => {
+      // If transparency requested (e.g. PNG/SVG logo), try crisp PNG first
+      if (preserveTransparency) {
+        const pngDims = [900, 680, 500, 360, 260];
+        for (const maxDim of pngDims) {
+          let { width, height } = img;
+          if (!width || !height) {
+            width = 512;
+            height = 256;
+          }
+          if (width > maxDim || height > maxDim) {
+            const ratio = Math.min(maxDim / width, maxDim / height);
+            width = Math.max(1, Math.round(width * ratio));
+            height = Math.max(1, Math.round(height * ratio));
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) break;
+          ctx.clearRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+          const pngCandidate = canvas.toDataURL('image/png');
+          if (pngCandidate.length <= maxChars && RASTER_DATA_URL_RE.test(pngCandidate)) {
+            resolve(pngCandidate);
+            return;
+          }
+        }
+      }
+
       const steps = [
-        { maxDim: 1200, quality: 0.82 },
+        { maxDim: 1400, quality: 0.88 },
+        { maxDim: 1200, quality: 0.8 },
         { maxDim: 960, quality: 0.72 },
         { maxDim: 760, quality: 0.62 },
-        { maxDim: 560, quality: 0.5 },
+        { maxDim: 560, quality: 0.52 },
         { maxDim: 420, quality: 0.42 },
       ];
 
       for (const step of steps) {
         let { width, height } = img;
+        if (!width || !height) {
+          width = 800;
+          height = 600;
+        }
         if (width > step.maxDim || height > step.maxDim) {
           const ratio = Math.min(step.maxDim / width, step.maxDim / height);
           width = Math.max(1, Math.round(width * ratio));
@@ -126,6 +169,10 @@ export async function compressDataUrlForFirestore(
         canvas.height = height;
         const ctx = canvas.getContext('2d');
         if (!ctx) break;
+        if (preserveTransparency) {
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, width, height);
+        }
         ctx.drawImage(img, 0, 0, width, height);
         const candidate = canvas.toDataURL('image/jpeg', step.quality);
         if (candidate.length <= maxChars || step === steps[steps.length - 1]) {
@@ -133,37 +180,180 @@ export async function compressDataUrlForFirestore(
           return;
         }
       }
-      resolve(rawDataUrl.slice(0, maxChars));
+      resolve(RASTER_DATA_URL_RE.test(rawDataUrl) ? rawDataUrl.slice(0, maxChars) : '');
     };
-    img.onerror = () => resolve(rawDataUrl);
+    img.onerror = () => resolve(RASTER_DATA_URL_RE.test(rawDataUrl) ? rawDataUrl.slice(0, maxChars) : '');
     img.src = rawDataUrl;
   });
 }
 
-function buildSanitizedSettingsDoc(settings: SiteSettings): Record<string, unknown> {
+export async function compressDataUrlForFirestore(
+  file: File,
+  maxChars = 280000,
+  preserveTransparency = false
+): Promise<string> {
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Failed to read image file'));
+    reader.readAsDataURL(file);
+  });
+
+  const keepPng =
+    preserveTransparency || file.type === 'image/png' || file.type === 'image/svg+xml';
+
+  // Fast path if already a small valid raster image
+  if (
+    rawDataUrl.length <= maxChars &&
+    RASTER_DATA_URL_RE.test(rawDataUrl) &&
+    file.type !== 'image/svg+xml'
+  ) {
+    return rawDataUrl;
+  }
+
+  return await renderDataUrlWithinLimit(rawDataUrl, maxChars, keepPng);
+}
+
+async function convertLocalUploadToDataUrl(url: string): Promise<string> {
+  if (!url.startsWith('/uploads/')) return url;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return url;
+    const blob = await res.blob();
+    const rawDataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(new Error('Failed to read local upload'));
+      reader.readAsDataURL(blob);
+    });
+    const isPngOrSvg = blob.type === 'image/png' || blob.type === 'image/svg+xml';
+    if (RASTER_DATA_URL_RE.test(rawDataUrl) && rawDataUrl.length <= 320000) {
+      return rawDataUrl;
+    }
+    const rendered = await renderDataUrlWithinLimit(rawDataUrl, 280000, isPngOrSvg);
+    return rendered || url;
+  } catch {
+    return url;
+  }
+}
+
+async function upsertSiteMedia(mediaId: string, rawDataUrl: string): Promise<string> {
+  const id = safeMediaId(mediaId);
+  let dataUrl = rawDataUrl.trim();
+
+  if (!RASTER_DATA_URL_RE.test(dataUrl) || dataUrl.length > 540000) {
+    dataUrl = await renderDataUrlWithinLimit(dataUrl, 320000, dataUrl.includes('svg') || dataUrl.includes('png'));
+  }
+
+  const match = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+  if (!match) {
+    throw new Error('Invalid image format for Cloud Storage');
+  }
+
+  const mimeType = match[1];
+  const ref = doc(db, 'site_media', id);
+  const existing = await getDoc(ref);
+  if (existing.exists()) {
+    await updateDoc(ref, {
+      dataUrl,
+      mimeType,
+      isPublished: true,
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    await setDoc(ref, {
+      id,
+      dataUrl,
+      mimeType,
+      isPublished: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+  return `${MEDIA_POINTER_PREFIX}${id}`;
+}
+
+async function externalizeImageUrl(preferredMediaId: string, rawUrl: string): Promise<string> {
+  let url = (rawUrl || '').trim();
+  if (!url) return '';
+  if (url.startsWith(MEDIA_POINTER_PREFIX)) return url;
+
+  if (url.startsWith('/uploads/')) {
+    url = await convertLocalUploadToDataUrl(url);
+  }
+
+  if (url.startsWith('data:image/')) {
+    return await upsertSiteMedia(preferredMediaId, url);
+  }
+
+  return clampString(url, 1000);
+}
+
+function resolveMediaPointer(rawUrl: string | undefined, mediaMap: Map<string, string>): string {
+  if (!rawUrl) return '';
+  if (rawUrl.startsWith(MEDIA_POINTER_PREFIX)) {
+    const id = rawUrl.slice(MEDIA_POINTER_PREFIX.length);
+    return mediaMap.get(id) || '';
+  }
+  return rawUrl;
+}
+
+async function prepareSettingsForCloud(settings: SiteSettings): Promise<Record<string, unknown>> {
+  const [
+    logoUrl,
+    heroImageUrl,
+    saleImageUrl,
+    aboutHeroImageUrl,
+    shopBannerImageUrl,
+    contactHeroImageUrl,
+    footerPromoImageUrl,
+    collections,
+    leadershipTeam,
+  ] = await Promise.all([
+    externalizeImageUrl('slot_logoUrl', settings.logoUrl || ''),
+    externalizeImageUrl('slot_heroImageUrl', settings.heroImageUrl || ''),
+    externalizeImageUrl('slot_saleImageUrl', settings.saleImageUrl || ''),
+    externalizeImageUrl('slot_aboutHeroImageUrl', settings.aboutHeroImageUrl || ''),
+    externalizeImageUrl('slot_shopBannerImageUrl', settings.shopBannerImageUrl || ''),
+    externalizeImageUrl('slot_contactHeroImageUrl', settings.contactHeroImageUrl || ''),
+    externalizeImageUrl('slot_footerPromoImageUrl', settings.footerPromoImageUrl || ''),
+    Promise.all(
+      (settings.collections || []).slice(0, 12).map(async (c, i) => ({
+        ...c,
+        imageUrl: await externalizeImageUrl(`col_${c.id || i}`, c.imageUrl || ''),
+      }))
+    ),
+    Promise.all(
+      (settings.leadershipTeam || []).slice(0, 20).map(async (m, i) => ({
+        ...m,
+        photoUrl: await externalizeImageUrl(`face_${m.id || i}`, m.photoUrl || ''),
+      }))
+    ),
+  ]);
+
   return {
     brandName: clampString(settings.brandName || 'Modern Cloth Store', 120) || 'Modern Cloth Store',
     tagline: clampString(settings.tagline || '', 300),
-    logoUrl: clampString(settings.logoUrl || '', 105000),
+    logoUrl: clampString(logoUrl, 105000),
     logoHeightPx: Math.min(120, Math.max(24, Math.round(Number(settings.logoHeightPx || 48)))),
     showcaseOnlyMode: Boolean(settings.showcaseOnlyMode),
     heroHeadline: clampString(settings.heroHeadline || '', 240),
     heroSubtitle: clampString(settings.heroSubtitle || '', 600),
     heroCtaText: clampString(settings.heroCtaText || '', 80),
-    heroImageUrl: clampString(settings.heroImageUrl || '', 105000),
+    heroImageUrl: clampString(heroImageUrl, 105000),
     serviceHighlights: (settings.serviceHighlights || []).slice(0, 10),
-    collections: (settings.collections || []).slice(0, 12),
+    collections,
     saleSectionTitle: clampString(settings.saleSectionTitle || '', 160),
     saleHeadline: clampString(settings.saleHeadline || '', 240),
     saleDescription: clampString(settings.saleDescription || '', 1000),
     saleCtaText: clampString(settings.saleCtaText || '', 80),
     salePromoCode: clampString(settings.salePromoCode || '', 40),
-    saleImageUrl: clampString(settings.saleImageUrl || '', 105000),
-    aboutHeroImageUrl: clampString(settings.aboutHeroImageUrl || '', 105000),
-    shopBannerImageUrl: clampString(settings.shopBannerImageUrl || '', 105000),
-    contactHeroImageUrl: clampString(settings.contactHeroImageUrl || '', 105000),
+    saleImageUrl: clampString(saleImageUrl, 105000),
+    aboutHeroImageUrl: clampString(aboutHeroImageUrl, 105000),
+    shopBannerImageUrl: clampString(shopBannerImageUrl, 105000),
+    contactHeroImageUrl: clampString(contactHeroImageUrl, 105000),
     footerPromoTitle: clampString(settings.footerPromoTitle || '', 160),
-    footerPromoImageUrl: clampString(settings.footerPromoImageUrl || '', 105000),
+    footerPromoImageUrl: clampString(footerPromoImageUrl, 105000),
     aboutHeroHeadline: clampString(settings.aboutHeroHeadline || '', 300),
     aboutHeroSubheadline: clampString(settings.aboutHeroSubheadline || '', 600),
     aboutStoryTitle: clampString(settings.aboutStoryTitle || '', 200),
@@ -172,7 +362,7 @@ function buildSanitizedSettingsDoc(settings: SiteSettings): Record<string, unkno
     historyHeadline: clampString(settings.historyHeadline || '', 240),
     historyIntro: clampString(settings.historyIntro || '', 600),
     milestones: (settings.milestones || []).slice(0, 20),
-    leadershipTeam: (settings.leadershipTeam || []).slice(0, 20),
+    leadershipTeam,
     whyChooseUs: (settings.whyChooseUs || []).slice(0, 12),
     aboutStats: (settings.aboutStats || []).slice(0, 10),
     tailoringSteps: (settings.tailoringSteps || []).slice(0, 12),
@@ -195,130 +385,163 @@ export async function loadCloudStorefront(): Promise<StorefrontPayload> {
   let branches: Branch[] = [...DEFAULT_BRANCHES];
   let catalogue: CatalogueItem[] = [...DEFAULT_CATALOGUE];
   let reviews: CloudCustomerReview[] = [...DEFAULT_REVIEWS];
-  let loadedAnyCloud = false;
 
-  try {
-    const settingsSnap = await getDoc(doc(db, 'storefront', 'settings'));
-    if (settingsSnap.exists()) {
-      const data = settingsSnap.data() as Partial<SiteSettings>;
-      settings = { ...DEFAULT_STOREFRONT_SETTINGS, ...data };
-      loadedAnyCloud = true;
-    }
-  } catch {
-    // Use defaults cleanly if collection is empty or offline
+  let hasCloudSettings = false;
+  let hasCloudCategories = false;
+  let hasCloudProducts = false;
+  let hasCloudBranches = false;
+  let hasCloudCatalogue = false;
+  let hasCloudReviews = false;
+
+  const mediaMap = new Map<string, string>();
+
+  const [
+    mediaRes,
+    settingsRes,
+    catRes,
+    prodRes,
+    branchRes,
+    catlogRes,
+    revRes,
+  ] = await Promise.allSettled([
+    getDocs(query(collection(db, 'site_media'), where('isPublished', '==', true))),
+    getDoc(doc(db, 'storefront', 'settings')),
+    getDocs(query(collection(db, 'site_categories'), where('isPublished', '==', true))),
+    getDocs(query(collection(db, 'site_products'), where('isPublished', '==', true))),
+    getDocs(query(collection(db, 'site_branches'), where('isPublished', '==', true))),
+    getDocs(query(collection(db, 'site_catalogue'), where('isPublished', '==', true))),
+    getDocs(query(collection(db, 'reviews'), where('isPublished', '==', true))),
+  ]);
+
+  if (mediaRes.status === 'fulfilled' && !mediaRes.value.empty) {
+    mediaRes.value.docs.forEach((d) => {
+      const raw = d.data() as { id?: string; dataUrl?: string };
+      if (raw?.dataUrl) {
+        mediaMap.set(raw.id || d.id, raw.dataUrl);
+      }
+    });
   }
 
-  try {
-    const catSnap = await getDocs(
-      query(collection(db, 'site_categories'), where('isPublished', '==', true))
-    );
-    if (!catSnap.empty) {
-      categories = catSnap.docs
-        .map((d) => d.data() as CategoryItem)
-        .sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0) || a.id - b.id);
-      loadedAnyCloud = true;
-    }
-  } catch {
-    // Fallback to built-in categories
+  if (settingsRes.status === 'fulfilled' && settingsRes.value.exists()) {
+    const raw = settingsRes.value.data() as Partial<SiteSettings>;
+    const merged: SiteSettings = { ...DEFAULT_STOREFRONT_SETTINGS, ...raw };
+    settings = {
+      ...merged,
+      logoUrl: resolveMediaPointer(merged.logoUrl, mediaMap),
+      heroImageUrl: resolveMediaPointer(merged.heroImageUrl, mediaMap),
+      saleImageUrl: resolveMediaPointer(merged.saleImageUrl, mediaMap),
+      aboutHeroImageUrl: resolveMediaPointer(merged.aboutHeroImageUrl, mediaMap),
+      shopBannerImageUrl: resolveMediaPointer(merged.shopBannerImageUrl, mediaMap),
+      contactHeroImageUrl: resolveMediaPointer(merged.contactHeroImageUrl, mediaMap),
+      footerPromoImageUrl: resolveMediaPointer(merged.footerPromoImageUrl, mediaMap),
+      collections: (merged.collections || []).map((c) => ({
+        ...c,
+        imageUrl: resolveMediaPointer(c.imageUrl, mediaMap),
+      })),
+      leadershipTeam: (merged.leadershipTeam || []).map((m) => ({
+        ...m,
+        photoUrl: resolveMediaPointer(m.photoUrl, mediaMap),
+      })),
+    };
+    hasCloudSettings = true;
   }
 
-  try {
-    const prodSnap = await getDocs(
-      query(collection(db, 'site_products'), where('isPublished', '==', true))
-    );
-    if (!prodSnap.empty) {
-      products = prodSnap.docs
-        .map((d) => {
-          const raw = d.data() as Record<string, unknown>;
-          return {
-            id: Number(raw.id),
-            name: String(raw.name || ''),
-            subtitle: String(raw.subtitle || ''),
-            slug: String(raw.slug || ''),
-            sku: String(raw.sku || ''),
-            category: String(raw.category || 'suiting'),
-            price: Number(raw.price || 0),
-            discountPrice:
-              raw.discountPrice === null || raw.discountPrice === undefined
-                ? null
-                : Number(raw.discountPrice),
-            stock: Number(raw.stock || 0),
-            fabricType: String(raw.fabricType || ''),
-            sizes: Array.isArray(raw.sizes) ? raw.sizes.map(String) : [],
-            description: String(raw.description || ''),
-            imageUrl: String(raw.imageUrl || ''),
-            artworkKey: String(raw.artworkKey || ''),
-            isFeatured: Boolean(raw.isFeatured),
-            isNewArrival: Boolean(raw.isNewArrival),
-            createdAt: toIsoDate(raw.createdAt),
-          } satisfies Product;
-        })
-        .sort((a, b) => b.id - a.id);
-      loadedAnyCloud = true;
-    }
-  } catch {
-    // Fallback to built-in products
+  if (catRes.status === 'fulfilled' && !catRes.value.empty) {
+    categories = catRes.value.docs
+      .map((d) => {
+        const c = d.data() as CategoryItem;
+        return {
+          ...c,
+          imageUrl: resolveMediaPointer(c.imageUrl, mediaMap),
+        };
+      })
+      .sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0) || a.id - b.id);
+    hasCloudCategories = true;
   }
 
-  try {
-    const branchSnap = await getDocs(
-      query(collection(db, 'site_branches'), where('isPublished', '==', true))
-    );
-    if (!branchSnap.empty) {
-      branches = branchSnap.docs
-        .map((d) => d.data() as Branch)
-        .sort((a, b) => a.id - b.id);
-      loadedAnyCloud = true;
-    }
-  } catch {
-    // Fallback to built-in branches
+  if (prodRes.status === 'fulfilled' && !prodRes.value.empty) {
+    products = prodRes.value.docs
+      .map((d) => {
+        const raw = d.data() as Record<string, unknown>;
+        return {
+          id: Number(raw.id),
+          name: String(raw.name || ''),
+          subtitle: String(raw.subtitle || ''),
+          slug: String(raw.slug || ''),
+          sku: String(raw.sku || ''),
+          category: String(raw.category || 'suiting'),
+          price: Number(raw.price || 0),
+          discountPrice:
+            raw.discountPrice === null || raw.discountPrice === undefined
+              ? null
+              : Number(raw.discountPrice),
+          stock: Number(raw.stock || 0),
+          fabricType: String(raw.fabricType || ''),
+          sizes: Array.isArray(raw.sizes) ? raw.sizes.map(String) : [],
+          description: String(raw.description || ''),
+          imageUrl: resolveMediaPointer(String(raw.imageUrl || ''), mediaMap),
+          artworkKey: String(raw.artworkKey || ''),
+          isFeatured: Boolean(raw.isFeatured),
+          isNewArrival: Boolean(raw.isNewArrival),
+          createdAt: toIsoDate(raw.createdAt),
+        } satisfies Product;
+      })
+      .sort((a, b) => b.id - a.id);
+    hasCloudProducts = true;
   }
 
-  try {
-    const catlogSnap = await getDocs(
-      query(collection(db, 'site_catalogue'), where('isPublished', '==', true))
-    );
-    if (!catlogSnap.empty) {
-      catalogue = catlogSnap.docs
-        .map((d) => d.data() as CatalogueItem)
-        .sort((a, b) => a.id - b.id);
-      loadedAnyCloud = true;
-    }
-  } catch {
-    // Fallback to built-in lookbook swatches
+  if (branchRes.status === 'fulfilled' && !branchRes.value.empty) {
+    branches = branchRes.value.docs
+      .map((d) => d.data() as Branch)
+      .sort((a, b) => a.id - b.id);
+    hasCloudBranches = true;
   }
 
-  try {
-    const revSnap = await getDocs(
-      query(collection(db, 'reviews'), where('isPublished', '==', true))
-    );
-    if (!revSnap.empty) {
-      const cloudReviews: CloudCustomerReview[] = revSnap.docs
-        .map((d, idx) => {
-          const raw = d.data() as Record<string, unknown>;
-          return {
-            id: 10000 + idx,
-            firestoreDocId: d.id,
-            customerName: String(raw.customerName || 'Patron'),
-            customerCity: String(raw.customerCity || 'Jashore'),
-            productId:
-              typeof raw.productId === 'number' && raw.productId > 0 ? raw.productId : null,
-            productName: String(raw.productName || 'General Showroom Experience'),
-            rating: Math.min(5, Math.max(1, Number(raw.rating || 5))),
-            title: String(raw.title || ''),
-            comment: String(raw.comment || ''),
-            isPublished: Boolean(raw.isPublished),
-            createdAt: toIsoDate(raw.createdAt),
-          };
-        })
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-
-      reviews = [...cloudReviews, ...DEFAULT_REVIEWS];
-      loadedAnyCloud = true;
-    }
-  } catch {
-    // Fallback to built-in customer reviews
+  if (catlogRes.status === 'fulfilled' && !catlogRes.value.empty) {
+    catalogue = catlogRes.value.docs
+      .map((d) => {
+        const item = d.data() as CatalogueItem;
+        return {
+          ...item,
+          imageUrl: resolveMediaPointer(item.imageUrl, mediaMap),
+        };
+      })
+      .sort((a, b) => a.id - b.id);
+    hasCloudCatalogue = true;
   }
+
+  if (revRes.status === 'fulfilled' && !revRes.value.empty) {
+    const cloudReviews: CloudCustomerReview[] = revRes.value.docs
+      .map((d, idx) => {
+        const raw = d.data() as Record<string, unknown>;
+        return {
+          id: 10000 + idx,
+          firestoreDocId: d.id,
+          customerName: String(raw.customerName || 'Patron'),
+          customerCity: String(raw.customerCity || 'Jashore'),
+          productId:
+            typeof raw.productId === 'number' && raw.productId > 0 ? raw.productId : null,
+          productName: String(raw.productName || 'General Showroom Experience'),
+          rating: Math.min(5, Math.max(1, Number(raw.rating || 5))),
+          title: String(raw.title || ''),
+          comment: String(raw.comment || ''),
+          isPublished: Boolean(raw.isPublished),
+          createdAt: toIsoDate(raw.createdAt),
+        };
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+    reviews = [...cloudReviews, ...DEFAULT_REVIEWS];
+    hasCloudReviews = true;
+  }
+
+  const loadedAnyCloud =
+    hasCloudSettings ||
+    hasCloudCategories ||
+    hasCloudProducts ||
+    hasCloudBranches ||
+    hasCloudCatalogue ||
+    hasCloudReviews;
 
   return {
     settings,
@@ -328,40 +551,56 @@ export async function loadCloudStorefront(): Promise<StorefrontPayload> {
     catalogue,
     reviews,
     source: loadedAnyCloud ? 'cloud' : 'defaults',
+    hasCloudSettings,
+    hasCloudCategories,
+    hasCloudProducts,
+    hasCloudBranches,
+    hasCloudCatalogue,
+    hasCloudReviews,
   };
 }
 
-export async function ensureCloudCatalogSeeded(): Promise<void> {
+export async function ensureCloudCatalogSeeded(snapshot?: {
+  categories?: CategoryItem[];
+  products?: Product[];
+  branches?: Branch[];
+  catalogue?: CatalogueItem[];
+}): Promise<void> {
   const settingsRef = doc(db, 'storefront', 'settings');
   const settingsSnap = await getDoc(settingsRef);
   if (!settingsSnap.exists()) {
-    await setDoc(settingsRef, buildSanitizedSettingsDoc(DEFAULT_STOREFRONT_SETTINGS));
+    const payload = await prepareSettingsForCloud(DEFAULT_STOREFRONT_SETTINGS);
+    await setDoc(settingsRef, payload);
   }
 
   const catSnap = await getDocs(collection(db, 'site_categories'));
   if (catSnap.empty) {
+    const sourceCats = snapshot?.categories?.length ? snapshot.categories : DEFAULT_CATEGORIES;
     await Promise.all(
-      DEFAULT_CATEGORIES.map((c) =>
-        setDoc(doc(db, 'site_categories', `cat_${c.id}`), {
+      sourceCats.map(async (c) => {
+        const imageUrl = await externalizeImageUrl(`cat_${c.id}`, c.imageUrl || '');
+        return setDoc(doc(db, 'site_categories', `cat_${c.id}`), {
           id: c.id,
           name: clampString(c.name, 120),
           slug: slugifyLower(c.slug, `cat-${c.id}`),
           subtitle: clampString(c.subtitle, 240),
           description: clampString(c.description, 1000),
-          imageUrl: clampString(c.imageUrl, 250000),
+          imageUrl: clampString(imageUrl, 250000),
           displayOrder: Math.round(c.displayOrder),
           isPublished: true,
           updatedAt: serverTimestamp(),
-        })
-      )
+        });
+      })
     );
   }
 
   const prodSnap = await getDocs(collection(db, 'site_products'));
   if (prodSnap.empty) {
+    const sourceProds = snapshot?.products?.length ? snapshot.products : DEFAULT_PRODUCTS;
     await Promise.all(
-      DEFAULT_PRODUCTS.map((p) =>
-        setDoc(doc(db, 'site_products', `prod_${p.id}`), {
+      sourceProds.map(async (p) => {
+        const imageUrl = await externalizeImageUrl(`prod_${p.id}`, p.imageUrl || '');
+        return setDoc(doc(db, 'site_products', `prod_${p.id}`), {
           id: p.id,
           name: clampString(p.name, 160),
           subtitle: clampString(p.subtitle, 240),
@@ -374,22 +613,23 @@ export async function ensureCloudCatalogSeeded(): Promise<void> {
           fabricType: clampString(p.fabricType, 160),
           sizes: p.sizes.slice(0, 20),
           description: clampString(p.description, 2000),
-          imageUrl: clampString(p.imageUrl, 250000),
+          imageUrl: clampString(imageUrl, 250000),
           artworkKey: clampString(p.artworkKey, 80),
           isFeatured: Boolean(p.isFeatured),
           isNewArrival: Boolean(p.isNewArrival),
           isPublished: true,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        })
-      )
+        });
+      })
     );
   }
 
   const branchSnap = await getDocs(collection(db, 'site_branches'));
   if (branchSnap.empty) {
+    const sourceBranches = snapshot?.branches?.length ? snapshot.branches : DEFAULT_BRANCHES;
     await Promise.all(
-      DEFAULT_BRANCHES.map((b) =>
+      sourceBranches.map((b) =>
         setDoc(doc(db, 'site_branches', `branch_${b.id}`), {
           id: b.id,
           name: clampString(b.name, 160),
@@ -409,9 +649,11 @@ export async function ensureCloudCatalogSeeded(): Promise<void> {
 
   const catlogSnap = await getDocs(collection(db, 'site_catalogue'));
   if (catlogSnap.empty) {
+    const sourceCatlog = snapshot?.catalogue?.length ? snapshot.catalogue : DEFAULT_CATALOGUE;
     await Promise.all(
-      DEFAULT_CATALOGUE.map((c) =>
-        setDoc(doc(db, 'site_catalogue', `catlog_${c.id}`), {
+      sourceCatlog.map(async (c) => {
+        const imageUrl = await externalizeImageUrl(`catlog_${c.id}`, c.imageUrl || '');
+        return setDoc(doc(db, 'site_catalogue', `catlog_${c.id}`), {
           id: c.id,
           title: clampString(c.title, 160),
           code: clampString(c.code, 60),
@@ -423,19 +665,37 @@ export async function ensureCloudCatalogSeeded(): Promise<void> {
           patternType: c.patternType,
           pricePerMeter: Number(c.pricePerMeter),
           description: clampString(c.description, 1500),
-          imageUrl: clampString(c.imageUrl, 250000),
+          imageUrl: clampString(imageUrl, 250000),
           isPublished: true,
           updatedAt: serverTimestamp(),
-        })
-      )
+        });
+      })
     );
   }
 }
 
+export async function publishEntireStorefrontToCloud(data: {
+  settings: SiteSettings;
+  categories: CategoryItem[];
+  products: Product[];
+  branches: Branch[];
+  catalogue: CatalogueItem[];
+}): Promise<void> {
+  await saveCloudSettings(data.settings);
+  await Promise.all([
+    ...data.categories.map((c) => saveCloudCategory(c, data.categories, false)),
+    ...data.products.map((p) => saveCloudProduct(p, data.products, false)),
+    ...data.branches.map((b) => saveCloudBranch(b, data.branches, false)),
+    ...data.catalogue.map((c) => saveCloudCatalogueItem(c, data.catalogue, false)),
+  ]);
+}
+
 export async function saveCloudSettings(settings: SiteSettings): Promise<void> {
   const ref = doc(db, 'storefront', 'settings');
-  const existing = await getDoc(ref);
-  const payload = buildSanitizedSettingsDoc(settings);
+  const [existing, payload] = await Promise.all([
+    getDoc(ref),
+    prepareSettingsForCloud(settings),
+  ]);
   if (existing.exists()) {
     await updateDoc(ref, payload);
   } else {
@@ -445,18 +705,24 @@ export async function saveCloudSettings(settings: SiteSettings): Promise<void> {
 
 export async function saveCloudCategory(
   input: Partial<CategoryItem> & { id?: number },
-  existingList: CategoryItem[]
+  existingList: CategoryItem[],
+  seedIfMissing = true
 ): Promise<void> {
-  await ensureCloudCatalogSeeded();
+  if (seedIfMissing) {
+    await ensureCloudCatalogSeeded({ categories: existingList });
+  }
   const id = input.id || Math.max(0, ...existingList.map((c) => c.id)) + 1;
   const ref = doc(db, 'site_categories', `cat_${id}`);
-  const snap = await getDoc(ref);
+  const [snap, storedImageUrl] = await Promise.all([
+    getDoc(ref),
+    externalizeImageUrl(`cat_${id}`, input.imageUrl || ''),
+  ]);
   const fields = {
     name: clampString(input.name || 'Category', 120) || 'Category',
     slug: slugifyLower(input.slug || input.name || '', `cat-${id}`),
     subtitle: clampString(input.subtitle || '', 240),
     description: clampString(input.description || '', 1000),
-    imageUrl: clampString(input.imageUrl || '', 250000),
+    imageUrl: clampString(storedImageUrl, 250000),
     displayOrder: Math.round(Number(input.displayOrder || 0)),
     isPublished: true,
     updatedAt: serverTimestamp(),
@@ -475,12 +741,18 @@ export async function deleteCloudCategory(id: number): Promise<void> {
 
 export async function saveCloudProduct(
   input: Partial<Product> & { id?: number },
-  existingList: Product[]
+  existingList: Product[],
+  seedIfMissing = true
 ): Promise<void> {
-  await ensureCloudCatalogSeeded();
+  if (seedIfMissing) {
+    await ensureCloudCatalogSeeded({ products: existingList });
+  }
   const id = input.id || Math.max(0, ...existingList.map((p) => p.id)) + 1;
   const ref = doc(db, 'site_products', `prod_${id}`);
-  const snap = await getDoc(ref);
+  const [snap, storedImageUrl] = await Promise.all([
+    getDoc(ref),
+    externalizeImageUrl(`prod_${id}`, input.imageUrl || ''),
+  ]);
   const fields = {
     name: clampString(input.name || 'Product', 160) || 'Product',
     subtitle: clampString(input.subtitle || '', 240),
@@ -496,7 +768,7 @@ export async function saveCloudProduct(
     fabricType: clampString(input.fabricType || '100% Cotton', 160),
     sizes: (input.sizes || ['Standard']).slice(0, 20),
     description: clampString(input.description || '', 2000),
-    imageUrl: clampString(input.imageUrl || '', 250000),
+    imageUrl: clampString(storedImageUrl, 250000),
     artworkKey: clampString(input.artworkKey || '', 80),
     isFeatured: Boolean(input.isFeatured),
     isNewArrival: Boolean(input.isNewArrival),
@@ -521,9 +793,12 @@ export async function deleteCloudProduct(id: number): Promise<void> {
 
 export async function saveCloudBranch(
   input: Partial<Branch> & { id?: number },
-  existingList: Branch[]
+  existingList: Branch[],
+  seedIfMissing = true
 ): Promise<void> {
-  await ensureCloudCatalogSeeded();
+  if (seedIfMissing) {
+    await ensureCloudCatalogSeeded({ branches: existingList });
+  }
   const id = input.id || Math.max(0, ...existingList.map((b) => b.id)) + 1;
   const ref = doc(db, 'site_branches', `branch_${id}`);
   const snap = await getDoc(ref);
@@ -553,12 +828,18 @@ export async function deleteCloudBranch(id: number): Promise<void> {
 
 export async function saveCloudCatalogueItem(
   input: Partial<CatalogueItem> & { id?: number },
-  existingList: CatalogueItem[]
+  existingList: CatalogueItem[],
+  seedIfMissing = true
 ): Promise<void> {
-  await ensureCloudCatalogSeeded();
+  if (seedIfMissing) {
+    await ensureCloudCatalogSeeded({ catalogue: existingList });
+  }
   const id = input.id || Math.max(0, ...existingList.map((c) => c.id)) + 1;
   const ref = doc(db, 'site_catalogue', `catlog_${id}`);
-  const snap = await getDoc(ref);
+  const [snap, storedImageUrl] = await Promise.all([
+    getDoc(ref),
+    externalizeImageUrl(`catlog_${id}`, input.imageUrl || ''),
+  ]);
   const fields = {
     title: clampString(input.title || 'Fabric Swatch', 160) || 'Fabric Swatch',
     code: clampString(input.code || `CAT-${id}`, 60) || `CAT-${id}`,
@@ -570,7 +851,7 @@ export async function saveCloudCatalogueItem(
     patternType: input.patternType || 'twill',
     pricePerMeter: Math.max(0, Number(input.pricePerMeter || 0)),
     description: clampString(input.description || '', 1500),
-    imageUrl: clampString(input.imageUrl || '', 250000),
+    imageUrl: clampString(storedImageUrl, 250000),
     isPublished: true,
     updatedAt: serverTimestamp(),
   };
