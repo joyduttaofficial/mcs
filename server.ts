@@ -70,14 +70,22 @@ function getEnvAdminUsername(): string {
   return (process.env.ADMIN_USERNAME || 'superadmin').trim();
 }
 
+// One-time bootstrap login, used only when no permanent admin exists and no
+// ADMIN_PASSWORD env var is configured. The credentials are printed to the
+// server log only — they are never sent over HTTP.
 let oneTimeBootstrap: { username: string; password: string; active: boolean } =
-  hasPermanentAdminCredential()
+  hasPermanentAdminCredential() || getEnvAdminPassword()
     ? { username: '', password: '', active: false }
     : {
         username: `superadmin-${crypto.randomBytes(2).toString('hex')}`,
         password: crypto.randomBytes(8).toString('base64url'),
         active: true,
       };
+if (oneTimeBootstrap.active) {
+  console.log(
+    `[admin] No admin configured. One-time login: ${oneTimeBootstrap.username} / ${oneTimeBootstrap.password}`,
+  );
+}
 
 function verifyPasswordHash(password: string, hashHex: string, salt: string): boolean {
   const derived = crypto.scryptSync(password, salt, 64);
@@ -522,13 +530,8 @@ async function startServer() {
       username: session?.username || (isPermanent ? stored?.username || '' : ''),
       isPermanent,
       setupRequired: !isPermanent,
-      oneTimeCredentials:
-        !isPermanent && oneTimeBootstrap.active
-          ? {
-              username: oneTimeBootstrap.username,
-              password: oneTimeBootstrap.password,
-            }
-          : null,
+      // Never expose credentials over this public endpoint.
+      oneTimeCredentials: null,
     });
   });
 
