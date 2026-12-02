@@ -1,24 +1,45 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import {
-  AboutPage,
-  ContactPage,
-  ExchangePolicyModal,
-  OrderTrackModal,
-  QuickViewModal,
-  WishlistDrawer,
-} from './components/AboutContactPages';
-import { AdminDashboard } from './components/AdminDashboard';
-import { AuthAccountModal } from './components/AuthAccountModal';
-import { BranchesPage } from './components/BranchesPage';
-import { CartCheckoutDrawer } from './components/CartCheckoutDrawer';
-import { CataloguePage } from './components/CataloguePage';
 import { Footer } from './components/Footer';
 import { Header, type AppRoute } from './components/Header';
 import { HomePage } from './components/HomePage';
-import { ProductDetailPage } from './components/ProductDetailPage';
-import { ShopPage } from './components/ShopPage';
-import { useAuth } from './contexts/AuthContext';
+
+const AboutPage = lazy(() =>
+  import('./components/AboutContactPages').then((m) => ({ default: m.AboutPage }))
+);
+const ContactPage = lazy(() =>
+  import('./components/AboutContactPages').then((m) => ({ default: m.ContactPage }))
+);
+const ExchangePolicyModal = lazy(() =>
+  import('./components/AboutContactPages').then((m) => ({ default: m.ExchangePolicyModal }))
+);
+const OrderTrackModal = lazy(() =>
+  import('./components/AboutContactPages').then((m) => ({ default: m.OrderTrackModal }))
+);
+const QuickViewModal = lazy(() =>
+  import('./components/AboutContactPages').then((m) => ({ default: m.QuickViewModal }))
+);
+const WishlistDrawer = lazy(() =>
+  import('./components/AboutContactPages').then((m) => ({ default: m.WishlistDrawer }))
+);
+const AdminDashboard = lazy(() =>
+  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
+const BranchesPage = lazy(() =>
+  import('./components/BranchesPage').then((m) => ({ default: m.BranchesPage }))
+);
+const CartCheckoutDrawer = lazy(() =>
+  import('./components/CartCheckoutDrawer').then((m) => ({ default: m.CartCheckoutDrawer }))
+);
+const CataloguePage = lazy(() =>
+  import('./components/CataloguePage').then((m) => ({ default: m.CataloguePage }))
+);
+const ProductDetailPage = lazy(() =>
+  import('./components/ProductDetailPage').then((m) => ({ default: m.ProductDetailPage }))
+);
+const ShopPage = lazy(() =>
+  import('./components/ShopPage').then((m) => ({ default: m.ShopPage }))
+);
 import {
   DEFAULT_BRANCHES,
   DEFAULT_CATALOGUE,
@@ -27,7 +48,11 @@ import {
   DEFAULT_REVIEWS,
   DEFAULT_STOREFRONT_SETTINGS,
 } from './data/defaultStorefront';
-import { isJsonResponse, loadCloudStorefront } from './services/cloudStorefront';
+import {
+  isJsonResponse,
+  loadCloudStorefront,
+  type StorefrontSyncMeta,
+} from './services/cloudStorefront';
 import type {
   Branch,
   CartItem,
@@ -60,20 +85,20 @@ export default function App() {
   const [activeProduct, setActiveProduct] = useState<Product | null>(null);
   const [contactInitialSubject, setContactInitialSubject] = useState<string>('');
 
-  const [settings, setSettings] = useState<SiteSettings | null>(null);
-  const [categories, setCategories] = useState<CategoryItem[]>([]);
-  const [products, setProducts] = useState<Product[]>([]);
-  const [branches, setBranches] = useState<Branch[]>([]);
-  const [catalogue, setCatalogue] = useState<CatalogueItem[]>([]);
-  const [reviews, setReviews] = useState<CustomerReview[]>([]);
+  const [settings, setSettings] = useState<SiteSettings>(() => ({
+    ...DEFAULT_STOREFRONT_SETTINGS,
+  }));
+  const [categories, setCategories] = useState<CategoryItem[]>(() => [...DEFAULT_CATEGORIES]);
+  const [products, setProducts] = useState<Product[]>(() => [...DEFAULT_PRODUCTS]);
+  const [branches, setBranches] = useState<Branch[]>(() => [...DEFAULT_BRANCHES]);
+  const [catalogue, setCatalogue] = useState<CatalogueItem[]>(() => [...DEFAULT_CATALOGUE]);
+  const [reviews, setReviews] = useState<CustomerReview[]>(() => [...DEFAULT_REVIEWS]);
 
   const [cart, setCart] = useState<CartItem[]>([]);
   const [wishlistIds, setWishlistIds] = useState<number[]>([]);
 
-  const { user, cloudWishlistIds, syncWishlistToggle } = useAuth();
   const [cartOpen, setCartOpen] = useState(false);
   const [wishlistOpen, setWishlistOpen] = useState(false);
-  const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [quickViewProduct, setQuickViewProduct] = useState<Product | null>(null);
   const [exchangePolicyOpen, setExchangePolicyOpen] = useState(false);
   const [trackOrderOpen, setTrackOrderOpen] = useState(false);
@@ -117,6 +142,7 @@ export default function App() {
           branches?: Branch[];
           catalogue?: CatalogueItem[];
           reviews?: CustomerReview[];
+          syncMeta?: StorefrontSyncMeta;
         };
         return data && data.settings ? data : null;
       })(),
@@ -126,33 +152,63 @@ export default function App() {
     const expressData = expressRes.status === 'fulfilled' ? expressRes.value : null;
     const cloudData = cloudRes.status === 'fulfilled' ? cloudRes.value : null;
 
-    const settingsVal = cloudData?.hasCloudSettings
-      ? cloudData.settings
-      : expressData?.settings || DEFAULT_STOREFRONT_SETTINGS;
+    const localEditMs = expressData?.syncMeta?.localEditAt
+      ? Date.parse(expressData.syncMeta.localEditAt)
+      : 0;
+    const cloudSettingsMs = cloudData?.settingsUpdatedAtIso
+      ? Date.parse(cloudData.settingsUpdatedAtIso)
+      : 0;
+    const expressHasFresherUnsyncedEdit = Boolean(
+      expressData?.syncMeta?.hasUnsyncedLocalEdits &&
+        localEditMs > 0 &&
+        (!cloudSettingsMs || localEditMs > cloudSettingsMs + 15000)
+    );
+    const preferCloud = !expressHasFresherUnsyncedEdit;
 
-    const categoriesVal = cloudData?.hasCloudCategories
-      ? cloudData.categories
-      : expressData?.categories?.length
-        ? expressData.categories
-        : DEFAULT_CATEGORIES;
+    const settingsVal =
+      preferCloud && cloudData?.hasCloudSettings
+        ? cloudData.settings
+        : expressData?.settings
+          ? expressData.settings
+          : cloudData?.hasCloudSettings
+            ? cloudData.settings
+            : DEFAULT_STOREFRONT_SETTINGS;
 
-    const productsVal = cloudData?.hasCloudProducts
-      ? cloudData.products
-      : expressData?.products?.length
-        ? expressData.products
-        : DEFAULT_PRODUCTS;
+    const categoriesVal =
+      preferCloud && cloudData?.hasCloudCategories
+        ? cloudData.categories
+        : expressData?.categories?.length
+          ? expressData.categories
+          : cloudData?.hasCloudCategories
+            ? cloudData.categories
+            : DEFAULT_CATEGORIES;
 
-    const branchesVal = cloudData?.hasCloudBranches
-      ? cloudData.branches
-      : expressData?.branches?.length
-        ? expressData.branches
-        : DEFAULT_BRANCHES;
+    const productsVal =
+      preferCloud && cloudData?.hasCloudProducts
+        ? cloudData.products
+        : expressData?.products?.length
+          ? expressData.products
+          : cloudData?.hasCloudProducts
+            ? cloudData.products
+            : DEFAULT_PRODUCTS;
 
-    const catalogueVal = cloudData?.hasCloudCatalogue
-      ? cloudData.catalogue
-      : expressData?.catalogue?.length
-        ? expressData.catalogue
-        : DEFAULT_CATALOGUE;
+    const branchesVal =
+      preferCloud && cloudData?.hasCloudBranches
+        ? cloudData.branches
+        : expressData?.branches?.length
+          ? expressData.branches
+          : cloudData?.hasCloudBranches
+            ? cloudData.branches
+            : DEFAULT_BRANCHES;
+
+    const catalogueVal =
+      preferCloud && cloudData?.hasCloudCatalogue
+        ? cloudData.catalogue
+        : expressData?.catalogue?.length
+          ? expressData.catalogue
+          : cloudData?.hasCloudCatalogue
+            ? cloudData.catalogue
+            : DEFAULT_CATALOGUE;
 
     const seenReviewKeys = new Set<string>();
     const mergedReviews: CustomerReview[] = [];
@@ -163,11 +219,18 @@ export default function App() {
       mergedReviews.push(r);
     };
 
-    if (cloudData?.hasCloudReviews) {
+    if (preferCloud && cloudData?.hasCloudReviews) {
       cloudData.reviews.forEach(pushReview);
-    }
-    if (expressData?.reviews?.length) {
-      expressData.reviews.forEach(pushReview);
+      if (expressData?.reviews?.length) {
+        expressData.reviews.forEach(pushReview);
+      }
+    } else {
+      if (expressData?.reviews?.length) {
+        expressData.reviews.forEach(pushReview);
+      }
+      if (cloudData?.hasCloudReviews) {
+        cloudData.reviews.forEach(pushReview);
+      }
     }
     if (mergedReviews.length === 0) {
       DEFAULT_REVIEWS.forEach(pushReview);
@@ -200,6 +263,81 @@ export default function App() {
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, [products]);
+
+  useEffect(() => {
+    const routeMeta: Record<AppRoute, { title: string; description: string }> = {
+      home: {
+        title: `${settings.brandName} — Fabrics & Family Fashion Since 1983`,
+        description:
+          "Explore Jashore's trusted fabric & family fashion destination since 1983. Shop unstitched fabrics, sarees, panjabis, suiting & bespoke tailoring.",
+      },
+      shop: {
+        title: `Collections | ${settings.brandName}`,
+        description:
+          'Browse unstitched fabrics, fine suiting, Egyptian cotton shirting, sarees, panjabis, and tailored menswear at Modern Cloth Store.',
+      },
+      'new-arrivals': {
+        title: `New Arrivals | ${settings.brandName}`,
+        description:
+          'Explore the latest festive sarees, seasonal panjabis, and fresh fabric weaves at Modern Cloth Store Jashore.',
+      },
+      catalogue: {
+        title: `Fabric Archive & Swatch Book | ${settings.brandName}`,
+        description:
+          'Compare suiting and shirting fabric weights, fiber compositions, weaves, and per-meter pricing at Modern Cloth Store.',
+      },
+      branches: {
+        title: `Showrooms & Branches | ${settings.brandName}`,
+        description:
+          'Visit Modern Cloth Store showrooms in Jashore for authentic fabrics, ready-to-wear fashion, and bespoke tailoring.',
+      },
+      about: {
+        title: `Our Legacy Since 1983 | ${settings.brandName}`,
+        description:
+          'Discover how Modern Cloth Store grew from a 1983 Jashore roadside stall founded by Mr. Bishanatha Dutta into the region’s premier fabric house.',
+      },
+      contact: {
+        title: `Contact & Showroom Appointments | ${settings.brandName}`,
+        description:
+          'Contact Modern Cloth Store in Jashore for bespoke tailoring appointments, fabric inquiries, and bridal or bulk orders.',
+      },
+      product: activeProduct
+        ? {
+            title: `${activeProduct.name} | ${settings.brandName}`,
+            description:
+              activeProduct.description.slice(0, 155) ||
+              `${activeProduct.name} — ${activeProduct.fabricType} available at Modern Cloth Store.`,
+          }
+        : {
+            title: `Fabric Details | ${settings.brandName}`,
+            description:
+              'Explore authentic fabric details, pricing, and bespoke tailoring options at Modern Cloth Store.',
+          },
+      admin: {
+        title: `Storefront Admin | ${settings.brandName}`,
+        description: 'Manage products, categories, branches, and media assets.',
+      },
+    };
+
+    const meta = routeMeta[route] || routeMeta.home;
+    document.title = meta.title;
+
+    const setMetaTag = (selector: string, content: string) => {
+      const el = document.querySelector(selector);
+      if (el) el.setAttribute('content', content);
+    };
+
+    setMetaTag('meta[name="description"]', meta.description);
+    setMetaTag('meta[property="og:title"]', meta.title);
+    setMetaTag('meta[property="og:description"]', meta.description);
+    setMetaTag('meta[name="twitter:title"]', meta.title);
+    setMetaTag('meta[name="twitter:description"]', meta.description);
+
+    const canonicalUrl = `${window.location.origin}${window.location.pathname}`;
+    setMetaTag('meta[property="og:url"]', canonicalUrl);
+    const canonicalEl = document.querySelector('link[rel="canonical"]');
+    if (canonicalEl) canonicalEl.setAttribute('href', canonicalUrl);
+  }, [route, activeProduct, settings.brandName]);
 
   const navigate = (
     nextRoute: AppRoute,
@@ -301,15 +439,9 @@ export default function App() {
     setCart((prev) => prev.filter((_, idx) => idx !== index));
   };
 
-  const effectiveWishlistIds = user ? cloudWishlistIds : wishlistIds;
+  const effectiveWishlistIds = wishlistIds;
 
   const handleToggleWishlist = (productId: number) => {
-    const product = products.find((p) => p.id === productId);
-    const currentlySaved = effectiveWishlistIds.includes(productId);
-    if (user && product) {
-      void syncWishlistToggle(product, currentlySaved);
-      return;
-    }
     setWishlistIds((prev) =>
       prev.includes(productId) ? prev.filter((id) => id !== productId) : [...prev, productId]
     );
@@ -321,22 +453,22 @@ export default function App() {
 
   if (route === 'admin') {
     return (
-      <AdminDashboard
-        onExitAdmin={() => navigate('home')}
-        onStorefrontDataChanged={loadStorefront}
-      />
-    );
-  }
-
-  if (!settings) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-white">
-        <div className="border-2 border-[#1E1E24] px-6 py-3 animate-pulse">
-          <span className="text-xs font-bold uppercase tracking-[0.2em] text-[#1E1E24]">
-            MODERN CLOTH STORE
-          </span>
-        </div>
-      </div>
+      <Suspense
+        fallback={
+          <div className="min-h-screen flex items-center justify-center bg-white">
+            <div className="border-2 border-[#1E1E24] px-6 py-3 animate-pulse">
+              <span className="text-xs font-bold uppercase tracking-[0.2em] text-[#1E1E24]">
+                LOADING ADMIN
+              </span>
+            </div>
+          </div>
+        }
+      >
+        <AdminDashboard
+          onExitAdmin={() => navigate('home')}
+          onStorefrontDataChanged={loadStorefront}
+        />
+      </Suspense>
     );
   }
 
@@ -364,8 +496,6 @@ export default function App() {
         onNavigate={(nextRoute, opts) => navigate(nextRoute, opts)}
         onOpenCart={() => setCartOpen(true)}
         onOpenWishlist={() => setWishlistOpen(true)}
-        onOpenTrackOrder={() => setTrackOrderOpen(true)}
-        onOpenAccount={() => setAccountModalOpen(true)}
       />
 
       <div className="flex-1">
@@ -377,107 +507,117 @@ export default function App() {
             exit={{ opacity: 0, y: -8 }}
             transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
           >
-            {route === 'home' && (
-              <HomePage
-                settings={settings}
-                categories={categories}
-                products={products}
-                reviews={reviews}
-                wishlistIds={effectiveWishlistIds}
-                onToggleWishlist={handleToggleWishlist}
-                onNavigate={(nextRoute, opts) => navigate(nextRoute, opts)}
-                onOpenProduct={(product) => navigate('product', { product })}
-                onQuickView={(product) => setQuickViewProduct(product)}
-                onAddToCart={(product) => handleAddToCart(product)}
-                onReviewSubmitted={handleReviewSubmitted}
-              />
-            )}
+            <Suspense
+              fallback={
+                <div className="min-h-[55vh] flex items-center justify-center bg-white">
+                  <div className="border border-neutral-300 px-5 py-2.5 text-xs font-bold uppercase tracking-[0.18em] text-[#6C757D]">
+                    Loading...
+                  </div>
+                </div>
+              }
+            >
+              {route === 'home' && (
+                <HomePage
+                  settings={settings}
+                  categories={categories}
+                  products={products}
+                  reviews={reviews}
+                  wishlistIds={effectiveWishlistIds}
+                  onToggleWishlist={handleToggleWishlist}
+                  onNavigate={(nextRoute, opts) => navigate(nextRoute, opts)}
+                  onOpenProduct={(product) => navigate('product', { product })}
+                  onQuickView={(product) => setQuickViewProduct(product)}
+                  onAddToCart={(product) => handleAddToCart(product)}
+                  onReviewSubmitted={handleReviewSubmitted}
+                />
+              )}
 
-            {(route === 'shop' || route === 'new-arrivals') && (
-              <ShopPage
-                products={products}
-                categories={categories}
-                shopBannerImageUrl={settings.shopBannerImageUrl || settings.saleImageUrl}
-                showcaseOnlyMode={settings.showcaseOnlyMode}
-                selectedCategory={route === 'new-arrivals' ? 'all' : selectedCategory}
-                searchQuery={searchQuery}
-                newArrivalsOnly={route === 'new-arrivals'}
-                wishlistIds={effectiveWishlistIds}
-                onCategoryChange={(cat) => {
-                  setSelectedCategory(cat);
-                  if (route === 'new-arrivals') navigate('shop', { category: cat });
-                }}
-                onSearchChange={setSearchQuery}
-                onToggleWishlist={handleToggleWishlist}
-                onOpenProduct={(product) => navigate('product', { product })}
-                onQuickView={(product) => setQuickViewProduct(product)}
-                onAddToCart={(product) => handleAddToCart(product)}
-                onInquireProduct={(product) => handleInquireProduct(product)}
-              />
-            )}
+              {(route === 'shop' || route === 'new-arrivals') && (
+                <ShopPage
+                  products={products}
+                  categories={categories}
+                  shopBannerImageUrl={settings.shopBannerImageUrl || settings.saleImageUrl}
+                  showcaseOnlyMode={settings.showcaseOnlyMode}
+                  selectedCategory={route === 'new-arrivals' ? 'all' : selectedCategory}
+                  searchQuery={searchQuery}
+                  newArrivalsOnly={route === 'new-arrivals'}
+                  wishlistIds={effectiveWishlistIds}
+                  onCategoryChange={(cat) => {
+                    setSelectedCategory(cat);
+                    if (route === 'new-arrivals') navigate('shop', { category: cat });
+                  }}
+                  onSearchChange={setSearchQuery}
+                  onToggleWishlist={handleToggleWishlist}
+                  onOpenProduct={(product) => navigate('product', { product })}
+                  onQuickView={(product) => setQuickViewProduct(product)}
+                  onAddToCart={(product) => handleAddToCart(product)}
+                  onInquireProduct={(product) => handleInquireProduct(product)}
+                />
+              )}
 
-            {route === 'product' && activeProduct && (
-              <ProductDetailPage
-                product={activeProduct}
-                allProducts={products}
-                categories={categories}
-                relatedProducts={relatedProducts}
-                reviews={reviews}
-                showcaseOnlyMode={settings.showcaseOnlyMode}
-                wishlistIds={effectiveWishlistIds}
-                onToggleWishlist={handleToggleWishlist}
-                onBackToShop={() => navigate('shop')}
-                onOpenProduct={(product) => navigate('product', { product })}
-                onQuickView={(product) => setQuickViewProduct(product)}
-                onAddToCart={(p, sz, qty, note) => handleAddToCart(p, sz, qty, note)}
-                onInquireProduct={(p, sz, note) => handleInquireProduct(p, sz, note)}
-                onReviewSubmitted={handleReviewSubmitted}
-              />
-            )}
+              {route === 'product' && activeProduct && (
+                <ProductDetailPage
+                  product={activeProduct}
+                  allProducts={products}
+                  categories={categories}
+                  relatedProducts={relatedProducts}
+                  reviews={reviews}
+                  showcaseOnlyMode={settings.showcaseOnlyMode}
+                  wishlistIds={effectiveWishlistIds}
+                  onToggleWishlist={handleToggleWishlist}
+                  onBackToShop={() => navigate('shop')}
+                  onOpenProduct={(product) => navigate('product', { product })}
+                  onQuickView={(product) => setQuickViewProduct(product)}
+                  onAddToCart={(p, sz, qty, note) => handleAddToCart(p, sz, qty, note)}
+                  onInquireProduct={(p, sz, note) => handleInquireProduct(p, sz, note)}
+                  onReviewSubmitted={handleReviewSubmitted}
+                />
+              )}
 
-            {route === 'branches' && (
-              <BranchesPage
-                branches={branches}
-                onBookAppointment={() =>
-                  navigate('contact', { subject: 'In-Store Fitting & Tailoring Appointment' })
-                }
-              />
-            )}
+              {route === 'branches' && (
+                <BranchesPage
+                  branches={branches}
+                  onBookAppointment={() =>
+                    navigate('contact', { subject: 'In-Store Fitting & Tailoring Appointment' })
+                  }
+                />
+              )}
 
-            {route === 'catalogue' && (
-              <CataloguePage
-                items={catalogue}
-                onShopCategory={(cat) => navigate('shop', { category: cat })}
-                onInquireFabric={(fabricTitle) =>
-                  navigate('contact', { subject: `Fabric Swatch Request: ${fabricTitle}` })
-                }
-              />
-            )}
+              {route === 'catalogue' && (
+                <CataloguePage
+                  items={catalogue}
+                  onShopCategory={(cat) => navigate('shop', { category: cat })}
+                  onInquireFabric={(fabricTitle) =>
+                    navigate('contact', { subject: `Fabric Swatch Request: ${fabricTitle}` })
+                  }
+                />
+              )}
 
-            {route === 'about' && (
-              <AboutPage
-                settings={settings}
-                products={products}
-                reviews={reviews}
-                onNavigateShop={() => navigate('shop', { category: 'all' })}
-                onNavigateBranches={() => navigate('branches')}
-                onNavigateContact={() =>
-                  navigate('contact', { subject: 'Bespoke Tailoring Consultation' })
-                }
-                onReviewSubmitted={handleReviewSubmitted}
-              />
-            )}
+              {route === 'about' && (
+                <AboutPage
+                  settings={settings}
+                  products={products}
+                  reviews={reviews}
+                  onNavigateShop={() => navigate('shop', { category: 'all' })}
+                  onNavigateBranches={() => navigate('branches')}
+                  onNavigateContact={() =>
+                    navigate('contact', { subject: 'Bespoke Tailoring Consultation' })
+                  }
+                  onReviewSubmitted={handleReviewSubmitted}
+                />
+              )}
 
-            {route === 'contact' && (
-              <ContactPage
-                key={contactInitialSubject}
-                settings={settings}
-                initialSubject={contactInitialSubject}
-                products={products}
-                reviews={reviews}
-                onReviewSubmitted={handleReviewSubmitted}
-              />
-            )}
+              {route === 'contact' && (
+                <ContactPage
+                  key={contactInitialSubject}
+                  settings={settings}
+                  initialSubject={contactInitialSubject}
+                  products={products}
+                  reviews={reviews}
+                  onReviewSubmitted={handleReviewSubmitted}
+                />
+              )}
+            </Suspense>
           </motion.div>
         </AnimatePresence>
       </div>
@@ -490,52 +630,55 @@ export default function App() {
       />
 
       {/* Drawers & Modals */}
-      {!settings.showcaseOnlyMode && (
-        <CartCheckoutDrawer
-          open={cartOpen}
-          items={cart}
-          onClose={() => setCartOpen(false)}
-          onUpdateQuantity={handleUpdateCartQty}
-          onRemoveItem={handleRemoveCartItem}
-          onClearCart={() => setCart([])}
-          onOrderCreated={() => loadStorefront()}
-        />
-      )}
+      <Suspense fallback={null}>
+        {!settings.showcaseOnlyMode && cartOpen && (
+          <CartCheckoutDrawer
+            open={cartOpen}
+            items={cart}
+            onClose={() => setCartOpen(false)}
+            onUpdateQuantity={handleUpdateCartQty}
+            onRemoveItem={handleRemoveCartItem}
+            onClearCart={() => setCart([])}
+            onOrderCreated={() => loadStorefront()}
+          />
+        )}
 
-      <WishlistDrawer
-        open={wishlistOpen}
-        items={wishlistProducts}
-        showcaseOnlyMode={settings.showcaseOnlyMode}
-        onClose={() => setWishlistOpen(false)}
-        onRemove={handleToggleWishlist}
-        onAddToCart={(p) => handleAddToCart(p)}
-        onInquireProduct={(p) => handleInquireProduct(p)}
-        onOpenProduct={(p) => navigate('product', { product: p })}
-      />
+        {wishlistOpen && (
+          <WishlistDrawer
+            open={wishlistOpen}
+            items={wishlistProducts}
+            showcaseOnlyMode={settings.showcaseOnlyMode}
+            onClose={() => setWishlistOpen(false)}
+            onRemove={handleToggleWishlist}
+            onAddToCart={(p) => handleAddToCart(p)}
+            onInquireProduct={(p) => handleInquireProduct(p)}
+            onOpenProduct={(p) => navigate('product', { product: p })}
+          />
+        )}
 
-      <QuickViewModal
-        product={quickViewProduct}
-        showcaseOnlyMode={settings.showcaseOnlyMode}
-        onClose={() => setQuickViewProduct(null)}
-        onAddToCart={(p, sz) => handleAddToCart(p, sz)}
-        onInquireProduct={(p, sz) => handleInquireProduct(p, sz)}
-        onOpenFullDetails={(p) => navigate('product', { product: p })}
-      />
+        {quickViewProduct && (
+          <QuickViewModal
+            product={quickViewProduct}
+            showcaseOnlyMode={settings.showcaseOnlyMode}
+            onClose={() => setQuickViewProduct(null)}
+            onAddToCart={(p, sz) => handleAddToCart(p, sz)}
+            onInquireProduct={(p, sz) => handleInquireProduct(p, sz)}
+            onOpenFullDetails={(p) => navigate('product', { product: p })}
+          />
+        )}
 
-      <ExchangePolicyModal
-        open={exchangePolicyOpen}
-        policyText={settings.exchangePolicyText}
-        onClose={() => setExchangePolicyOpen(false)}
-      />
+        {exchangePolicyOpen && (
+          <ExchangePolicyModal
+            open={exchangePolicyOpen}
+            policyText={settings.exchangePolicyText}
+            onClose={() => setExchangePolicyOpen(false)}
+          />
+        )}
 
-      <OrderTrackModal open={trackOrderOpen} onClose={() => setTrackOrderOpen(false)} />
-
-      <AuthAccountModal
-        open={accountModalOpen}
-        savedCount={effectiveWishlistIds.length}
-        onClose={() => setAccountModalOpen(false)}
-        onOpenAdmin={() => navigate('admin')}
-      />
+        {trackOrderOpen && (
+          <OrderTrackModal open={trackOrderOpen} onClose={() => setTrackOrderOpen(false)} />
+        )}
+      </Suspense>
     </div>
   );
 }

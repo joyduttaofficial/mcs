@@ -56,6 +56,9 @@ test('Phase 0 Dirty Dozen: Hardened Eight Pillars guards are present and verifia
 
   // 8. No blanket allow list: if isSignedIn()
   assert.equal(/allow list:\s*if\s*isSignedIn\(\)\s*;/.test(rulesSource), false);
+
+  // 9. Null-resource safe admin-first get checks on public-read collections
+  assert.match(rulesSource, /\(isAdmin\(\)\s*\|\|\s*\(resource != null && existing\(\)\.isPublished == true\)\)/);
 });
 
 test('Phase 0 Dirty Dozen Payloads: Blueprint maxLength constants match rules constraints', () => {

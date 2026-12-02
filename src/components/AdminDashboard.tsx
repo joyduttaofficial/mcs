@@ -1,19 +1,31 @@
-import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
   Building2,
   Camera,
   Check,
+  Cloud,
+  CloudOff,
   Edit3,
   Image as ImageIcon,
   Inbox,
+  KeyRound,
   LayoutDashboard,
   Layers,
   Lock,
   LogOut,
   Package,
   Plus,
+  RefreshCw,
+  ShieldCheck,
   ShoppingCart,
   Sliders,
   Star,
@@ -24,7 +36,13 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
-  type CloudCustomerReview,
+  DEFAULT_BRANCHES,
+  DEFAULT_CATALOGUE,
+  DEFAULT_CATEGORIES,
+  DEFAULT_PRODUCTS,
+  DEFAULT_STOREFRONT_SETTINGS,
+} from '../data/defaultStorefront';
+import {
   compressDataUrlForFirestore,
   deleteCloudBranch,
   deleteCloudCatalogueItem,
@@ -41,6 +59,8 @@ import {
   saveCloudCategory,
   saveCloudProduct,
   saveCloudSettings,
+  type CloudCustomerReview,
+  type StorefrontSyncMeta,
 } from '../services/cloudStorefront';
 import type {
   Branch,
@@ -73,6 +93,28 @@ interface AdminDashboardProps {
   onStorefrontDataChanged: () => void;
 }
 
+const ADMIN_TOKEN_STORAGE_KEY = 'mcs_admin_session_token';
+
+function readStoredAdminToken(): string {
+  try {
+    return window.sessionStorage.getItem(ADMIN_TOKEN_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function writeStoredAdminToken(value: string): void {
+  try {
+    if (value) {
+      window.sessionStorage.setItem(ADMIN_TOKEN_STORAGE_KEY, value);
+    } else {
+      window.sessionStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 const STUDIO_PRESET_IMAGES = [
   { label: 'Charcoal Tailored Suit', url: '/src/assets/images/hero_tailored_suit_1795888771973.jpg' },
   { label: 'Suiting Portrait', url: '/src/assets/images/collection_suiting_1795888772628.jpg' },
@@ -87,29 +129,53 @@ export function AdminDashboard({
   onStorefrontDataChanged,
 }: AdminDashboardProps) {
   const {
-    user: firebaseUser,
-    isAdmin: isCloudAdmin,
-    authReady,
+    user: cloudUser,
+    isAdmin: cloudIsAdmin,
+    authBusy: cloudAuthBusy,
     authError: cloudAuthError,
-    signInWithGoogle,
-    signOutUser,
+    signInWithGoogle: connectCloudOwner,
+    signOutUser: disconnectCloudOwner,
+    clearAuthError: clearCloudAuthError,
   } = useAuth();
-  const [backendMode, setBackendMode] = useState<'detecting' | 'express' | 'cloud'>('detecting');
-  const [token, setToken] = useState<string>('');
+
+  const [serverReachable, setServerReachable] = useState(true);
+  const [token, setToken] = useState<string>(() => readStoredAdminToken());
   const [authStatus, setAuthStatus] = useState<{
     loaded: boolean;
-    configured: boolean;
-    envOverride: boolean;
-  }>({ loaded: false, configured: true, envOverride: false });
+    authenticated: boolean;
+    username: string;
+    isPermanent: boolean;
+    oneTimeCredentials: { username: string; password: string } | null;
+  }>({
+    loaded: false,
+    authenticated: false,
+    username: '',
+    isPermanent: false,
+    oneTimeCredentials: null,
+  });
 
+  const [usernameInput, setUsernameInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
-  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
   const [authError, setAuthError] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
+
+  const [credCurrentPassword, setCredCurrentPassword] = useState('');
+  const [credNewUsername, setCredNewUsername] = useState('');
+  const [credNewPassword, setCredNewPassword] = useState('');
+  const [credConfirmPassword, setCredConfirmPassword] = useState('');
+  const [credError, setCredError] = useState('');
+  const [credSuccess, setCredSuccess] = useState('');
+  const [credBusy, setCredBusy] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [loadingData, setLoadingData] = useState(false);
   const [statusBanner, setStatusBanner] = useState<string>('');
+  const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [cloudSyncError, setCloudSyncError] = useState('');
+  const [cloudSyncedAt, setCloudSyncedAt] = useState('');
+  const [hasUnsyncedLocalEdits, setHasUnsyncedLocalEdits] = useState(false);
+  const uploadedDataUrlCacheRef = useRef<Record<string, string>>({});
+  const autoCloudReconcileRef = useRef(false);
 
   const [metrics, setMetrics] = useState<DashboardMetrics | null>(null);
   const [categories, setCategories] = useState<CategoryItem[]>([]);
@@ -191,188 +257,288 @@ export function AdminDashboard({
     'all' | 'pages' | 'faces' | 'categories' | 'catalog'
   >('all');
   const [draftUrls, setDraftUrls] = useState<Record<string, string>>({});
-  const [syncingCloud, setSyncingCloud] = useState(false);
 
   const notify = (msg: string) => {
     setStatusBanner(msg);
     setTimeout(() => setStatusBanner(''), 3500);
   };
 
-  useEffect(() => {
-    fetch('/api/admin/auth-status', { cache: 'no-store' })
-      .then(async (r) => {
-        if (!isJsonResponse(r)) {
-          setBackendMode('cloud');
-          setAuthStatus({ loaded: true, configured: true, envOverride: false });
+  const updateTokenSession = useCallback((nextToken: string) => {
+    setToken(nextToken);
+    writeStoredAdminToken(nextToken);
+  }, []);
+
+  const refreshAuthStatus = useCallback(
+    async (bearerOverride?: string) => {
+      const activeToken = bearerOverride !== undefined ? bearerOverride : token;
+      try {
+        const res = await fetch('/api/admin/auth-status', {
+          cache: 'no-store',
+          headers: activeToken ? { Authorization: `Bearer ${activeToken}` } : {},
+        });
+        if (!isJsonResponse(res)) {
+          setServerReachable(false);
+          setAuthStatus((prev) => ({ ...prev, loaded: true }));
           return;
         }
-        const data = await r.json();
-        setBackendMode('express');
+        const data = await res.json();
+        setServerReachable(true);
+        if (activeToken && !data.authenticated) {
+          updateTokenSession('');
+        }
         setAuthStatus({
           loaded: true,
-          configured: Boolean(data.configured),
-          envOverride: Boolean(data.envOverride),
+          authenticated: Boolean(data.authenticated),
+          username: String(data.username || ''),
+          isPermanent: Boolean(data.isPermanent),
+          oneTimeCredentials: data.oneTimeCredentials || null,
         });
-      })
-      .catch(() => {
-        setBackendMode('cloud');
-        setAuthStatus({ loaded: true, configured: true, envOverride: false });
+        if (data.isPermanent && data.username) {
+          setCredNewUsername((prev) => prev || String(data.username));
+        }
+      } catch {
+        setServerReachable(false);
+        setAuthStatus((prev) => ({ ...prev, loaded: true }));
+      }
+    },
+    [token, updateTokenSession]
+  );
+
+  useEffect(() => {
+    void refreshAuthStatus();
+  }, [refreshAuthStatus]);
+
+  const markServerCloudSynced = useCallback(async (bearer: string) => {
+    if (!bearer) return;
+    try {
+      const res = await fetch('/api/admin/mark-cloud-synced', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${bearer}`,
+        },
+        body: JSON.stringify({ syncedAt: new Date().toISOString() }),
       });
+      if (res.ok) {
+        const data = (await res.json()) as { cloudSyncedAt?: string };
+        setCloudSyncedAt(data.cloudSyncedAt || new Date().toISOString());
+        setHasUnsyncedLocalEdits(false);
+      }
+    } catch {
+      // Ignore if static host
+    }
   }, []);
 
   const loadAdminOverview = useCallback(
     async (bearer: string) => {
+      if (!bearer) return;
       setLoadingData(true);
       try {
-        let nextCategories: CategoryItem[] = [];
-        let nextProducts: Product[] = [];
-        let nextBranches: Branch[] = [];
-        let nextCatalogue: CatalogueItem[] = [];
-        let nextReviews: CloudCustomerReview[] = [];
-        let nextSettings: SiteSettings | null = null;
-        let nextOrders: Order[] = [];
-        let nextPromos: PromoCode[] = [];
-        let nextInquiries: Inquiry[] = [];
-        let nextSubscribers: NewsletterSubscriber[] = [];
-        let expressMetrics: DashboardMetrics | null = null;
-
-        if (backendMode === 'express' && bearer && bearer !== 'cloud') {
-          try {
+        const [expressOutcome, cloudOutcome, cloudReviewsOutcome] = await Promise.allSettled([
+          (async () => {
             const res = await fetch('/api/admin/overview', {
+              cache: 'no-store',
               headers: { Authorization: `Bearer ${bearer}` },
             });
             if (res.status === 401) {
-              setToken('');
-            } else if (isJsonResponse(res)) {
-              const data = await res.json();
-              expressMetrics = data.metrics;
-              nextCategories = data.categories || [];
-              nextProducts = data.products || [];
-              nextOrders = data.orders || [];
-              nextBranches = data.branches || [];
-              nextCatalogue = data.catalogue || [];
-              nextPromos = data.promoCodes || [];
-              nextInquiries = data.inquiries || [];
-              nextReviews = data.reviews || [];
-              nextSubscribers = data.subscribers || [];
-              nextSettings = data.settings;
+              return { unauthorized: true as const };
             }
-          } catch {
-            // Fall through cleanly to Cloud Firestore
-          }
+            if (!isJsonResponse(res) || !res.ok) return null;
+            return await res.json();
+          })(),
+          loadCloudStorefront(),
+          loadAllCloudReviewsForAdmin(),
+        ]);
+
+        const expressVal =
+          expressOutcome.status === 'fulfilled' ? expressOutcome.value : null;
+        if (expressVal && 'unauthorized' in expressVal && expressVal.unauthorized) {
+          updateTokenSession('');
+          void refreshAuthStatus('');
+          return;
         }
 
-        if (backendMode === 'cloud' || isCloudAdmin || !nextSettings) {
-          const [cloudData, adminReviews] = await Promise.all([
-            loadCloudStorefront(),
-            loadAllCloudReviewsForAdmin(),
-          ]);
+        const cloudVal = cloudOutcome.status === 'fulfilled' ? cloudOutcome.value : null;
+        const cloudRevs =
+          cloudReviewsOutcome.status === 'fulfilled' ? cloudReviewsOutcome.value : [];
 
-          if (cloudData.hasCloudSettings || !nextSettings) {
-            nextSettings = cloudData.settings;
-          }
-          if (cloudData.hasCloudCategories || nextCategories.length === 0) {
-            nextCategories = cloudData.categories;
-          }
-          if (cloudData.hasCloudProducts || nextProducts.length === 0) {
-            nextProducts = cloudData.products;
-          }
-          if (cloudData.hasCloudBranches || nextBranches.length === 0) {
-            nextBranches = cloudData.branches;
-          }
-          if (cloudData.hasCloudCatalogue || nextCatalogue.length === 0) {
-            nextCatalogue = cloudData.catalogue;
-          }
-          if (adminReviews.length > 0 && nextReviews.length === 0) {
-            nextReviews = adminReviews;
-          } else if (adminReviews.length > 0 && isCloudAdmin) {
-            const seen = new Set<string>();
-            const combined: CloudCustomerReview[] = [];
-            for (const r of [...adminReviews, ...nextReviews]) {
-              const key = `${r.customerName}::${r.title}::${r.comment}`;
-              if (!seen.has(key)) {
-                seen.add(key);
-                combined.push(r);
-              }
-            }
-            nextReviews = combined;
-          }
+        const syncMeta = (expressVal?.syncMeta || {}) as Partial<StorefrontSyncMeta>;
+        const localEditMs = syncMeta.localEditAt ? Date.parse(syncMeta.localEditAt) : 0;
+        const cloudSettingsMs = cloudVal?.settingsUpdatedAtIso
+          ? Date.parse(cloudVal.settingsUpdatedAtIso)
+          : 0;
+        const expressFresher = Boolean(
+          syncMeta.hasUnsyncedLocalEdits &&
+            localEditMs > 0 &&
+            (!cloudSettingsMs || localEditMs > cloudSettingsMs + 15000)
+        );
+        const preferCloud = !expressFresher;
+
+        if (syncMeta.cloudSyncedAt) {
+          setCloudSyncedAt(syncMeta.cloudSyncedAt);
         }
+        setHasUnsyncedLocalEdits(Boolean(syncMeta.hasUnsyncedLocalEdits));
 
-        const lowStock = nextProducts.filter((p) => p.stock <= 5);
+        const resolvedSettings =
+          preferCloud && cloudVal?.hasCloudSettings
+            ? cloudVal.settings
+            : expressVal?.settings ||
+              (cloudVal?.hasCloudSettings ? cloudVal.settings : DEFAULT_STOREFRONT_SETTINGS);
+
+        const resolvedCategories =
+          preferCloud && cloudVal?.hasCloudCategories
+            ? cloudVal.categories
+            : expressVal?.categories?.length
+              ? expressVal.categories
+              : cloudVal?.hasCloudCategories
+                ? cloudVal.categories
+                : DEFAULT_CATEGORIES;
+
+        const resolvedProducts =
+          preferCloud && cloudVal?.hasCloudProducts
+            ? cloudVal.products
+            : expressVal?.products?.length
+              ? expressVal.products
+              : cloudVal?.hasCloudProducts
+                ? cloudVal.products
+                : DEFAULT_PRODUCTS;
+
+        const resolvedBranches =
+          preferCloud && cloudVal?.hasCloudBranches
+            ? cloudVal.branches
+            : expressVal?.branches?.length
+              ? expressVal.branches
+              : cloudVal?.hasCloudBranches
+                ? cloudVal.branches
+                : DEFAULT_BRANCHES;
+
+        const resolvedCatalogue =
+          preferCloud && cloudVal?.hasCloudCatalogue
+            ? cloudVal.catalogue
+            : expressVal?.catalogue?.length
+              ? expressVal.catalogue
+              : cloudVal?.hasCloudCatalogue
+                ? cloudVal.catalogue
+                : DEFAULT_CATALOGUE;
+
+        const seenRevKeys = new Set<string>();
+        const mergedReviews: CloudCustomerReview[] = [];
+        const pushRev = (r: CloudCustomerReview) => {
+          const key = `${r.customerName}::${r.title}::${r.comment}`;
+          if (seenRevKeys.has(key)) return;
+          seenRevKeys.add(key);
+          mergedReviews.push(r);
+        };
+        cloudRevs.filter((r) => Boolean(r.firestoreDocId)).forEach(pushRev);
+        (expressVal?.reviews || []).forEach(pushRev);
+        cloudRevs.forEach(pushRev);
+
         setMetrics(
-          expressMetrics || {
+          expressVal?.metrics || {
             totalRevenue: 0,
             totalOrders: 0,
             pendingOrders: 0,
             tailoringOrders: 0,
-            lowStockProducts: lowStock,
+            lowStockProducts: resolvedProducts.filter((p: Product) => p.stock <= 5),
             recentOrders: [],
-            totalProducts: nextProducts.length,
-            totalSubscribers: nextSubscribers.length,
-            unreadInquiries: nextInquiries.filter((i) => i.status === 'New').length,
-            totalReviews: nextReviews.length,
+            totalProducts: resolvedProducts.length,
+            totalSubscribers: 0,
+            unreadInquiries: 0,
+            totalReviews: mergedReviews.length,
           }
         );
-        setCategories(nextCategories);
-        setProducts(nextProducts);
-        setOrders(nextOrders);
-        setBranches(nextBranches);
-        setCatalogue(nextCatalogue);
-        setPromoCodes(nextPromos);
-        setInquiries(nextInquiries);
-        setReviews(nextReviews);
-        setSubscribers(nextSubscribers);
-        if (nextSettings) setSettingsForm(nextSettings);
+        setCategories(resolvedCategories);
+        setProducts(resolvedProducts);
+        setOrders(expressVal?.orders || []);
+        setBranches(resolvedBranches);
+        setCatalogue(resolvedCatalogue);
+        setPromoCodes(expressVal?.promoCodes || []);
+        setInquiries(expressVal?.inquiries || []);
+        setReviews(mergedReviews);
+        setSubscribers(expressVal?.subscribers || []);
+        setSettingsForm(resolvedSettings);
       } finally {
         setLoadingData(false);
       }
     },
-    [backendMode, isCloudAdmin]
+    [refreshAuthStatus, updateTokenSession]
   );
 
-  const isAuthenticated =
-    (backendMode === 'express' && Boolean(token)) ||
-    (backendMode !== 'detecting' && Boolean(firebaseUser && isCloudAdmin));
+  const isAuthenticated = Boolean(token);
 
   useEffect(() => {
-    if (!isAuthenticated) return;
-    void loadAdminOverview(token || 'cloud');
-  }, [isAuthenticated, token, loadAdminOverview]);
+    if (!token) return;
+    void loadAdminOverview(token);
+  }, [token, loadAdminOverview]);
 
-  const handleBootstrap = async (e: FormEvent) => {
-    e.preventDefault();
-    setAuthError('');
-    if (passwordInput.length < 8) {
-      setAuthError('Password must be at least 8 characters.');
-      return;
-    }
-    if (passwordInput !== confirmPasswordInput) {
-      setAuthError('Passwords do not match.');
-      return;
-    }
-    setAuthBusy(true);
-    try {
-      const res = await fetch('/api/admin/bootstrap', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: passwordInput }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setAuthError(data.error || 'Could not set admin password.');
-      } else {
-        setToken(data.token);
-        setAuthStatus((prev) => ({ ...prev, configured: true }));
-        setPasswordInput('');
-        setConfirmPasswordInput('');
+  const handlePublishAllToCloud = useCallback(
+    async (silent = false) => {
+      if (!cloudIsAdmin || !settingsForm) return false;
+      setCloudSyncing(true);
+      setCloudSyncError('');
+      try {
+        await publishEntireStorefrontToCloud({
+          settings: settingsForm,
+          categories,
+          products,
+          branches,
+          catalogue,
+          mediaOverrideMap: uploadedDataUrlCacheRef.current,
+        });
+        await markServerCloudSynced(token);
+        onStorefrontDataChanged();
+        if (!silent) {
+          notify('All photos, logo, and storefront data saved to Global Cloud Database!');
+        }
+        return true;
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Could not sync all data to Global Cloud Database.';
+        setCloudSyncError(msg);
+        if (!silent) notify(msg);
+        return false;
+      } finally {
+        setCloudSyncing(false);
       }
-    } catch {
-      setAuthError('Network error.');
-    } finally {
-      setAuthBusy(false);
+    },
+    [
+      branches,
+      catalogue,
+      categories,
+      cloudIsAdmin,
+      markServerCloudSynced,
+      onStorefrontDataChanged,
+      products,
+      settingsForm,
+      token,
+    ]
+  );
+
+  // One-time automatic reconciliation when authenticated Super Admin connects Cloud Owner session
+  useEffect(() => {
+    if (!isAuthenticated || !cloudIsAdmin || !settingsForm || autoCloudReconcileRef.current) {
+      return;
     }
-  };
+    autoCloudReconcileRef.current = true;
+    void (async () => {
+      try {
+        const cloud = await loadCloudStorefront();
+        const missingAnyCloudData =
+          !cloud.hasCloudSettings ||
+          !cloud.hasCloudCategories ||
+          !cloud.hasCloudProducts ||
+          !cloud.hasCloudBranches ||
+          !cloud.hasCloudCatalogue;
+        if (missingAnyCloudData || hasUnsyncedLocalEdits) {
+          await handlePublishAllToCloud(true);
+        }
+      } catch {
+        // User can manually trigger sync if offline
+      }
+    })();
+  }, [isAuthenticated, cloudIsAdmin, settingsForm, hasUnsyncedLocalEdits, handlePublishAllToCloud]);
 
   const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
@@ -382,291 +548,302 @@ export function AdminDashboard({
       const res = await fetch('/api/admin/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: passwordInput }),
+        body: JSON.stringify({
+          username: usernameInput.trim(),
+          password: passwordInput,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
-        setAuthError(data.error || 'Invalid credentials.');
+        setAuthError(data.error || 'Invalid Super Admin User ID or Password.');
       } else {
-        setToken(data.token);
+        updateTokenSession(data.token);
+        setAuthStatus((prev) => ({
+          ...prev,
+          authenticated: true,
+          username: String(data.username || usernameInput.trim()),
+          isPermanent: Boolean(data.isPermanent),
+        }));
         setPasswordInput('');
+        setUsernameInput('');
       }
     } catch {
-      setAuthError('Network error.');
+      setAuthError('Could not connect to server. Please try again.');
     } finally {
       setAuthBusy(false);
     }
   };
 
-  const readAndOptimizeImageDataUrl = async (file: File): Promise<string> => {
-    const rawDataUrl = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result));
-      reader.onerror = () => reject(new Error('Failed to read file'));
-      reader.readAsDataURL(file);
-    });
+  const handleSavePermanentCredentials = async (e: FormEvent) => {
+    e.preventDefault();
+    setCredError('');
+    setCredSuccess('');
 
-    const isRaster =
-      file.type.startsWith('image/') &&
-      file.type !== 'image/svg+xml' &&
-      file.type !== 'image/gif';
-    if (!isRaster) return rawDataUrl;
+    const cleanUser = credNewUsername.trim();
+    if (cleanUser.length < 3 || !/^[a-zA-Z0-9._@-]+$/.test(cleanUser)) {
+      setCredError(
+        'User ID must be at least 3 characters (letters, numbers, dot, underscore, @, or hyphen).'
+      );
+      return;
+    }
+    if (credNewPassword.length < 8) {
+      setCredError('Permanent password must be at least 8 characters.');
+      return;
+    }
+    if (credNewPassword !== credConfirmPassword) {
+      setCredError('Permanent Password and Confirm Password do not match.');
+      return;
+    }
 
-    // Resize or compress large raster uploads (e.g. phone portraits) so they upload reliably
-    const needsCompress = file.size > 1.5 * 1024 * 1024;
-    if (!needsCompress) return rawDataUrl;
-
-    return await new Promise<string>((resolve) => {
-      const img = new window.Image();
-      img.onload = () => {
-        const maxDim = 1800;
-        let { width, height } = img;
-        if (width > maxDim || height > maxDim) {
-          const ratio = Math.min(maxDim / width, maxDim / height);
-          width = Math.round(width * ratio);
-          height = Math.round(height * ratio);
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(rawDataUrl);
-          return;
-        }
-        ctx.drawImage(img, 0, 0, width, height);
-        const outputMime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
-        resolve(canvas.toDataURL(outputMime, 0.86));
-      };
-      img.onerror = () => resolve(rawDataUrl);
-      img.src = rawDataUrl;
-    });
+    setCredBusy(true);
+    try {
+      const res = await fetch('/api/admin/credentials', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          currentPassword: credCurrentPassword,
+          newUsername: cleanUser,
+          newPassword: credNewPassword,
+          confirmPassword: credConfirmPassword,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setCredError(data.error || 'Could not update Super Admin credentials.');
+      } else {
+        updateTokenSession(data.token);
+        setAuthStatus({
+          loaded: true,
+          authenticated: true,
+          username: String(data.username || cleanUser),
+          isPermanent: true,
+          oneTimeCredentials: null,
+        });
+        setCredCurrentPassword('');
+        setCredNewUsername(String(data.username || cleanUser));
+        setCredNewPassword('');
+        setCredConfirmPassword('');
+        setCredSuccess(
+          'Permanent Super Admin User ID & Password saved. One-time credentials are now permanently disabled.'
+        );
+        notify('Permanent Super Admin ID & Password configured.');
+      }
+    } catch {
+      setCredError('Network error while saving permanent credentials.');
+    } finally {
+      setCredBusy(false);
+    }
   };
 
   const handleImageFileUpload = async (
     e: ChangeEvent<HTMLInputElement>,
-    onUploaded: (url: string) => void | Promise<void>,
-    preserveTransparency = false
+    onUploaded: (url: string) => void | Promise<void>
   ) => {
     const inputEl = e.target;
     const file = inputEl.files?.[0];
-    if (!file) return;
+    if (!file || !token) return;
     setUploadingImage(true);
     try {
-      if (isCloudAdmin || backendMode === 'cloud') {
-        const compressedUrl = await compressDataUrlForFirestore(
-          file,
-          280000,
-          preserveTransparency
-        );
-        await onUploaded(compressedUrl);
-        notify('Photo compressed & published live to Cloud Database.');
-        return;
-      }
+      const keepAlpha = file.type === 'image/png' || file.type === 'image/svg+xml';
+      const compressedDataUrl = await compressDataUrlForFirestore(file, 260000, keepAlpha);
 
-      if (token) {
-        const dataUrl = await readAndOptimizeImageDataUrl(file);
+      let resolvedUrl = compressedDataUrl;
+      try {
         const res = await fetch('/api/admin/upload', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
           },
-          body: JSON.stringify({ dataUrl }),
+          body: JSON.stringify({ dataUrl: compressedDataUrl }),
         });
-        const data = await res.json();
-        if (!res.ok) {
-          notify(data.error || 'Image upload failed.');
-        } else {
-          await onUploaded(data.url);
-          notify('Saved locally. Connect Google Admin for global Cloud sync.');
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data?.url) {
+          uploadedDataUrlCacheRef.current[String(data.url)] = compressedDataUrl;
+          resolvedUrl = String(data.url);
+        } else if (!cloudIsAdmin) {
+          notify(data?.error || 'Image upload failed.');
+          return;
         }
-        return;
+      } catch {
+        if (!cloudIsAdmin) {
+          notify('Could not upload image right now.');
+          return;
+        }
       }
 
-      notify('Connect Google Admin to upload and publish photos.');
+      await onUploaded(resolvedUrl);
+      notify(
+        cloudIsAdmin
+          ? 'Photo uploaded & synced to Global Cloud Database!'
+          : 'Photo uploaded locally. Connect Cloud Database above to publish globally.'
+      );
     } catch {
-      notify('Could not upload image.');
+      notify('Could not process image file.');
     } finally {
       inputEl.value = '';
       setUploadingImage(false);
     }
   };
 
-  const handleSyncAllToCloud = async () => {
-    if (!settingsForm || !isCloudAdmin) return;
-    setSyncingCloud(true);
-    try {
-      await publishEntireStorefrontToCloud({
-        settings: settingsForm,
-        categories,
-        products,
-        branches,
-        catalogue,
-      });
-      await loadAdminOverview(token || 'cloud');
-      onStorefrontDataChanged();
-      notify('All logos, photos, categories & products synced to Cloud Database.');
-    } catch {
-      notify('Cloud sync failed. Check admin permissions and try again.');
-    } finally {
-      setSyncingCloud(false);
+  const syncSettingsToCloud = async (
+    nextSettings: SiteSettings,
+    successMessage: string
+  ) => {
+    if (cloudIsAdmin) {
+      setCloudSyncing(true);
+      setCloudSyncError('');
+      try {
+        await saveCloudSettings(nextSettings, uploadedDataUrlCacheRef.current);
+        await markServerCloudSynced(token);
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Cloud database photo sync failed.';
+        setCloudSyncError(msg);
+        notify(`Saved locally, but Cloud sync failed: ${msg}`);
+        return;
+      } finally {
+        setCloudSyncing(false);
+      }
+    } else {
+      setHasUnsyncedLocalEdits(true);
     }
+    notify(
+      cloudIsAdmin
+        ? successMessage
+        : `${successMessage} (Connect Cloud Database to make visible on all browsers)`
+    );
   };
 
   const persistSettingsUpdate = async (
     updater: (current: SiteSettings) => SiteSettings,
     successMessage = 'Website photo updated & published live.'
   ) => {
-    if (!settingsForm) return;
+    if (!settingsForm || !token) return;
     const nextSettings = updater(settingsForm);
     setSettingsForm(nextSettings);
 
-    let savedCloud = false;
-    let savedExpress = false;
-
-    if (isCloudAdmin) {
-      try {
-        await saveCloudSettings(nextSettings);
-        savedCloud = true;
-      } catch {
-        notify('Could not publish photo update to Cloud Firestore.');
-        return;
-      }
-    }
-
-    if (backendMode === 'express' && token) {
-      try {
-        const res = await fetch('/api/admin/settings', {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify(nextSettings),
-        });
-        savedExpress = res.ok;
-      } catch {
-        // Non-fatal if Cloud already succeeded
-      }
-    }
-
-    if (savedCloud || savedExpress) {
-      await loadAdminOverview(token || 'cloud');
+    try {
+      const res = await fetch('/api/admin/settings', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(nextSettings),
+      });
+      const savedSettings = res.ok ? ((await res.json()) as SiteSettings) : nextSettings;
+      await syncSettingsToCloud(savedSettings, successMessage);
+      await loadAdminOverview(token);
       onStorefrontDataChanged();
-      notify(successMessage);
-    } else {
-      notify('Could not publish photo update.');
+    } catch {
+      if (cloudIsAdmin) {
+        await syncSettingsToCloud(nextSettings, successMessage);
+        onStorefrontDataChanged();
+      } else {
+        notify('Could not publish photo update.');
+      }
     }
   };
 
   const quickSaveCategoryPhoto = async (cat: CategoryItem, imageUrl: string) => {
-    let ok = false;
-    if (isCloudAdmin) {
-      try {
-        await saveCloudCategory({ ...cat, imageUrl }, categories);
-        ok = true;
-      } catch {
-        notify('Could not update category photo in Cloud Firestore.');
-        return;
+    if (!token) return;
+    try {
+      const res = await fetch(`/api/admin/categories/${cat.id}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ imageUrl }),
+      });
+      const savedCat = res.ok
+        ? ((await res.json()) as CategoryItem)
+        : { ...cat, imageUrl };
+      if (cloudIsAdmin) {
+        await saveCloudCategory(
+          savedCat,
+          categories,
+          true,
+          uploadedDataUrlCacheRef.current
+        );
+        await markServerCloudSynced(token);
+      } else {
+        setHasUnsyncedLocalEdits(true);
       }
-    }
-
-    if (backendMode === 'express' && token) {
-      try {
-        const res = await fetch(`/api/admin/categories/${cat.id}`, {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ imageUrl }),
-        });
-        if (res.ok) ok = true;
-      } catch {
-        // Ignore if Cloud already saved
-      }
-    }
-
-    if (ok) {
-      await loadAdminOverview(token || 'cloud');
+      await loadAdminOverview(token);
       onStorefrontDataChanged();
       notify(`${cat.name} category photo updated live.`);
-    } else {
+    } catch {
       notify('Could not update category photo.');
     }
   };
 
   const quickSaveProductPhoto = async (product: Product, imageUrl: string) => {
-    let ok = false;
-    if (isCloudAdmin) {
-      try {
-        await saveCloudProduct({ ...product, imageUrl }, products);
-        ok = true;
-      } catch {
-        notify('Could not update product photo in Cloud Firestore.');
-        return;
+    if (!token) return;
+    try {
+      const res = await fetch(`/api/admin/products/${product.id}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ imageUrl }),
+      });
+      const savedProd = res.ok
+        ? ((await res.json()) as Product)
+        : { ...product, imageUrl };
+      if (cloudIsAdmin) {
+        await saveCloudProduct(
+          savedProd,
+          products,
+          true,
+          uploadedDataUrlCacheRef.current
+        );
+        await markServerCloudSynced(token);
+      } else {
+        setHasUnsyncedLocalEdits(true);
       }
-    }
-
-    if (backendMode === 'express' && token) {
-      try {
-        const res = await fetch(`/api/admin/products/${product.id}`, {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ imageUrl }),
-        });
-        if (res.ok) ok = true;
-      } catch {
-        // Ignore if Cloud already saved
-      }
-    }
-
-    if (ok) {
-      await loadAdminOverview(token || 'cloud');
+      await loadAdminOverview(token);
       onStorefrontDataChanged();
       notify(`${product.name} photo updated live.`);
-    } else {
+    } catch {
       notify('Could not update product photo.');
     }
   };
 
   const quickSaveCataloguePhoto = async (item: CatalogueItem, imageUrl: string) => {
-    let ok = false;
-    if (isCloudAdmin) {
-      try {
-        await saveCloudCatalogueItem({ ...item, imageUrl }, catalogue);
-        ok = true;
-      } catch {
-        notify('Could not update lookbook photo in Cloud Firestore.');
-        return;
+    if (!token) return;
+    try {
+      const res = await fetch(`/api/admin/catalogue/${item.id}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ imageUrl }),
+      });
+      const savedItem = res.ok
+        ? ((await res.json()) as CatalogueItem)
+        : { ...item, imageUrl };
+      if (cloudIsAdmin) {
+        await saveCloudCatalogueItem(
+          savedItem,
+          catalogue,
+          true,
+          uploadedDataUrlCacheRef.current
+        );
+        await markServerCloudSynced(token);
+      } else {
+        setHasUnsyncedLocalEdits(true);
       }
-    }
-
-    if (backendMode === 'express' && token) {
-      try {
-        const res = await fetch(`/api/admin/catalogue/${item.id}`, {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ imageUrl }),
-        });
-        if (res.ok) ok = true;
-      } catch {
-        // Ignore if Cloud already saved
-      }
-    }
-
-    if (ok) {
-      await loadAdminOverview(token || 'cloud');
+      await loadAdminOverview(token);
       onStorefrontDataChanged();
       notify(`${item.title} lookbook photo updated live.`);
-    } else {
+    } catch {
       notify('Could not update lookbook photo.');
     }
   };
@@ -674,6 +851,7 @@ export function AdminDashboard({
   // Category CRUD
   const handleSaveCategory = async (e: FormEvent) => {
     e.preventDefault();
+    if (!token) return;
     const payload = {
       name: catItemName,
       slug: catItemSlug || catItemName.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
@@ -683,54 +861,42 @@ export function AdminDashboard({
       displayOrder: Number(catItemOrder || 0),
     };
 
-    let ok = false;
-    if (isCloudAdmin) {
-      try {
-        await saveCloudCategory(
-          editingCategory ? { ...payload, id: editingCategory.id } : payload,
-          categories
-        );
-        ok = true;
-      } catch {
-        notify('Could not save category to Cloud Firestore.');
-        return;
-      }
-    }
-
-    if (backendMode === 'express' && token) {
-      const url = editingCategory
-        ? `/api/admin/categories/${editingCategory.id}`
-        : '/api/admin/categories';
-      const method = editingCategory ? 'PUT' : 'POST';
-      try {
-        const res = await fetch(url, {
-          method,
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify(payload),
-        });
-        if (res.ok) {
-          ok = true;
-        } else if (!isCloudAdmin) {
-          const err = await res.json();
-          notify(err.error || 'Could not save category.');
-          return;
+    const url = editingCategory
+      ? `/api/admin/categories/${editingCategory.id}`
+      : '/api/admin/categories';
+    const method = editingCategory ? 'PUT' : 'POST';
+    try {
+      const res = await fetch(url, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        const savedCat = (await res.json()) as CategoryItem;
+        if (cloudIsAdmin) {
+          await saveCloudCategory(
+            savedCat,
+            categories,
+            true,
+            uploadedDataUrlCacheRef.current
+          );
+          await markServerCloudSynced(token);
+        } else {
+          setHasUnsyncedLocalEdits(true);
         }
-      } catch {
-        if (!ok) {
-          notify('Could not save category.');
-          return;
-        }
+        setCategoryModalOpen(false);
+        await loadAdminOverview(token);
+        onStorefrontDataChanged();
+        notify(editingCategory ? 'Category updated live.' : 'Category created live.');
+      } else {
+        const err = await res.json();
+        notify(err.error || 'Could not save category.');
       }
-    }
-
-    if (ok) {
-      setCategoryModalOpen(false);
-      await loadAdminOverview(token || 'cloud');
-      onStorefrontDataChanged();
-      notify(editingCategory ? 'Category updated live.' : 'Category created live.');
+    } catch {
+      notify('Could not save category.');
     }
   };
 
@@ -746,26 +912,25 @@ export function AdminDashboard({
   };
 
   const handleDeleteCategory = async (id: number) => {
-    let ok = false;
-    if (isCloudAdmin) {
-      await deleteCloudCategory(id);
-      ok = true;
-    }
-    if (backendMode === 'express' && token) {
-      try {
-        const res = await fetch(`/api/admin/categories/${id}`, {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (res.ok) ok = true;
-      } catch {
-        // Ignore if Cloud deleted
+    if (!token) return;
+    try {
+      const res = await fetch(`/api/admin/categories/${id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        if (cloudIsAdmin) {
+          await deleteCloudCategory(id);
+          await markServerCloudSynced(token);
+        } else {
+          setHasUnsyncedLocalEdits(true);
+        }
+        await loadAdminOverview(token);
+        onStorefrontDataChanged();
+        notify('Category deleted.');
       }
-    }
-    if (ok) {
-      await loadAdminOverview(token || 'cloud');
-      onStorefrontDataChanged();
-      notify('Category deleted.');
+    } catch {
+      notify('Could not delete category.');
     }
   };
 
@@ -810,6 +975,7 @@ export function AdminDashboard({
 
   const handleSaveProduct = async (e: FormEvent) => {
     e.preventDefault();
+    if (!token) return;
     const payload = {
       name: prodName,
       subtitle: prodSubtitle,
@@ -830,78 +996,65 @@ export function AdminDashboard({
       isNewArrival: prodNewArrival,
     };
 
-    let ok = false;
-    if (isCloudAdmin) {
-      try {
-        await saveCloudProduct(
-          editingProduct ? { ...payload, id: editingProduct.id } : payload,
-          products
-        );
-        ok = true;
-      } catch {
-        notify('Could not save product to Cloud Firestore.');
-        return;
-      }
-    }
-
-    if (backendMode === 'express' && token) {
-      const url = editingProduct
-        ? `/api/admin/products/${editingProduct.id}`
-        : '/api/admin/products';
-      const method = editingProduct ? 'PUT' : 'POST';
-      try {
-        const res = await fetch(url, {
-          method,
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify(payload),
-        });
-        if (res.ok) {
-          ok = true;
-        } else if (!isCloudAdmin) {
-          const err = await res.json();
-          notify(err.error || 'Could not save product.');
-          return;
+    const url = editingProduct
+      ? `/api/admin/products/${editingProduct.id}`
+      : '/api/admin/products';
+    const method = editingProduct ? 'PUT' : 'POST';
+    try {
+      const res = await fetch(url, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        const savedProd = (await res.json()) as Product;
+        if (cloudIsAdmin) {
+          await saveCloudProduct(
+            savedProd,
+            products,
+            true,
+            uploadedDataUrlCacheRef.current
+          );
+          await markServerCloudSynced(token);
+        } else {
+          setHasUnsyncedLocalEdits(true);
         }
-      } catch {
-        if (!ok) {
-          notify('Could not save product.');
-          return;
-        }
+        setProductModalOpen(false);
+        await loadAdminOverview(token);
+        onStorefrontDataChanged();
+        notify(editingProduct ? 'Product updated live.' : 'Product added live.');
+      } else {
+        const err = await res.json();
+        notify(err.error || 'Could not save product.');
       }
-    }
-
-    if (ok) {
-      setProductModalOpen(false);
-      await loadAdminOverview(token || 'cloud');
-      onStorefrontDataChanged();
-      notify(editingProduct ? 'Product updated live.' : 'Product added live.');
+    } catch {
+      notify('Could not save product.');
     }
   };
 
   const handleDeleteProduct = async (id: number) => {
-    let ok = false;
-    if (isCloudAdmin) {
-      await deleteCloudProduct(id);
-      ok = true;
-    }
-    if (backendMode === 'express' && token) {
-      try {
-        const res = await fetch(`/api/admin/products/${id}`, {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (res.ok) ok = true;
-      } catch {
-        // Ignore if Cloud already removed
+    if (!token) return;
+    try {
+      const res = await fetch(`/api/admin/products/${id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        if (cloudIsAdmin) {
+          await deleteCloudProduct(id);
+          await markServerCloudSynced(token);
+        } else {
+          setHasUnsyncedLocalEdits(true);
+        }
+        await loadAdminOverview(token);
+        onStorefrontDataChanged();
+        notify('Product removed.');
       }
-    }
-    if (ok) {
-      await loadAdminOverview(token || 'cloud');
-      onStorefrontDataChanged();
-      notify('Product removed.');
+    } catch {
+      notify('Could not remove product.');
     }
   };
 
@@ -923,45 +1076,35 @@ export function AdminDashboard({
 
   const handleSaveSettings = async (e: FormEvent) => {
     e.preventDefault();
-    if (!settingsForm) return;
-    let ok = false;
-    if (isCloudAdmin) {
-      try {
-        await saveCloudSettings(settingsForm);
-        ok = true;
-      } catch {
-        notify('Failed to publish settings to Cloud Firestore.');
-        return;
+    if (!settingsForm || !token) return;
+    try {
+      const res = await fetch('/api/admin/settings', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(settingsForm),
+      });
+      if (res.ok) {
+        const saved = (await res.json()) as SiteSettings;
+        await syncSettingsToCloud(
+          saved,
+          'Storefront logo, history, and all settings published live.'
+        );
+        await loadAdminOverview(token);
+        onStorefrontDataChanged();
+      } else {
+        notify('Failed to save settings.');
       }
-    }
-
-    if (backendMode === 'express' && token) {
-      try {
-        const res = await fetch('/api/admin/settings', {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify(settingsForm),
-        });
-        if (res.ok) ok = true;
-      } catch {
-        // Non-fatal if Cloud saved
-      }
-    }
-
-    if (ok) {
-      await loadAdminOverview(token || 'cloud');
-      onStorefrontDataChanged();
-      notify('Storefront logo, history, and all settings published live to Cloud.');
-    } else {
+    } catch {
       notify('Failed to save settings.');
     }
   };
 
   const handleSaveBranch = async (e: FormEvent) => {
     e.preventDefault();
+    if (!token) return;
     const payload = {
       name: branchName,
       city: branchCity,
@@ -972,64 +1115,61 @@ export function AdminDashboard({
       hasTailoring: branchTailoring,
       isFlagship: branchFlagship,
     };
-    let ok = false;
-    if (isCloudAdmin) {
-      await saveCloudBranch(editingBranch ? { ...payload, id: editingBranch.id } : payload, branches);
-      ok = true;
-    }
-
-    if (backendMode === 'express' && token) {
-      const url = editingBranch ? `/api/admin/branches/${editingBranch.id}` : '/api/admin/branches';
-      const method = editingBranch ? 'PUT' : 'POST';
-      try {
-        const res = await fetch(url, {
-          method,
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify(payload),
-        });
-        if (res.ok) ok = true;
-      } catch {
-        // Ignore if Cloud saved
+    const url = editingBranch ? `/api/admin/branches/${editingBranch.id}` : '/api/admin/branches';
+    const method = editingBranch ? 'PUT' : 'POST';
+    try {
+      const res = await fetch(url, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        const savedBranch = (await res.json()) as Branch;
+        if (cloudIsAdmin) {
+          await saveCloudBranch(savedBranch, branches, true);
+          await markServerCloudSynced(token);
+        } else {
+          setHasUnsyncedLocalEdits(true);
+        }
+        setBranchModalOpen(false);
+        await loadAdminOverview(token);
+        onStorefrontDataChanged();
+        notify(editingBranch ? 'Branch updated live.' : 'Branch added live.');
       }
-    }
-
-    if (ok) {
-      setBranchModalOpen(false);
-      await loadAdminOverview(token || 'cloud');
-      onStorefrontDataChanged();
-      notify(editingBranch ? 'Branch updated live.' : 'Branch added live.');
+    } catch {
+      notify('Could not save branch.');
     }
   };
 
   const handleDeleteBranch = async (id: number) => {
-    let ok = false;
-    if (isCloudAdmin) {
-      await deleteCloudBranch(id);
-      ok = true;
-    }
-    if (backendMode === 'express' && token) {
-      try {
-        const res = await fetch(`/api/admin/branches/${id}`, {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (res.ok) ok = true;
-      } catch {
-        // Ignore
+    if (!token) return;
+    try {
+      const res = await fetch(`/api/admin/branches/${id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        if (cloudIsAdmin) {
+          await deleteCloudBranch(id);
+          await markServerCloudSynced(token);
+        } else {
+          setHasUnsyncedLocalEdits(true);
+        }
+        await loadAdminOverview(token);
+        onStorefrontDataChanged();
+        notify('Branch deleted.');
       }
-    }
-    if (ok) {
-      await loadAdminOverview(token || 'cloud');
-      onStorefrontDataChanged();
-      notify('Branch deleted.');
+    } catch {
+      notify('Could not delete branch.');
     }
   };
 
   const handleSaveCatalogueItem = async (e: FormEvent) => {
     e.preventDefault();
+    if (!token) return;
     const payload = {
       title: catTitle,
       code: catCode,
@@ -1043,59 +1183,60 @@ export function AdminDashboard({
       description: catDesc,
       imageUrl: catImageUrl,
     };
-    let ok = false;
-    if (isCloudAdmin) {
-      await saveCloudCatalogueItem(editingCat ? { ...payload, id: editingCat.id } : payload, catalogue);
-      ok = true;
-    }
-
-    if (backendMode === 'express' && token) {
-      const url = editingCat ? `/api/admin/catalogue/${editingCat.id}` : '/api/admin/catalogue';
-      const method = editingCat ? 'PUT' : 'POST';
-      try {
-        const res = await fetch(url, {
-          method,
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify(payload),
-        });
-        if (res.ok) ok = true;
-      } catch {
-        // Ignore
+    const url = editingCat ? `/api/admin/catalogue/${editingCat.id}` : '/api/admin/catalogue';
+    const method = editingCat ? 'PUT' : 'POST';
+    try {
+      const res = await fetch(url, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        const savedItem = (await res.json()) as CatalogueItem;
+        if (cloudIsAdmin) {
+          await saveCloudCatalogueItem(
+            savedItem,
+            catalogue,
+            true,
+            uploadedDataUrlCacheRef.current
+          );
+          await markServerCloudSynced(token);
+        } else {
+          setHasUnsyncedLocalEdits(true);
+        }
+        setCatModalOpen(false);
+        await loadAdminOverview(token);
+        onStorefrontDataChanged();
+        notify(editingCat ? 'Catalogue fabric updated live.' : 'Catalogue fabric added live.');
       }
-    }
-
-    if (ok) {
-      setCatModalOpen(false);
-      await loadAdminOverview(token || 'cloud');
-      onStorefrontDataChanged();
-      notify(editingCat ? 'Catalogue fabric updated live.' : 'Catalogue fabric added live.');
+    } catch {
+      notify('Could not save catalogue item.');
     }
   };
 
   const handleDeleteCatalogue = async (id: number) => {
-    let ok = false;
-    if (isCloudAdmin) {
-      await deleteCloudCatalogueItem(id);
-      ok = true;
-    }
-    if (backendMode === 'express' && token) {
-      try {
-        const res = await fetch(`/api/admin/catalogue/${id}`, {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (res.ok) ok = true;
-      } catch {
-        // Ignore
+    if (!token) return;
+    try {
+      const res = await fetch(`/api/admin/catalogue/${id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        if (cloudIsAdmin) {
+          await deleteCloudCatalogueItem(id);
+          await markServerCloudSynced(token);
+        } else {
+          setHasUnsyncedLocalEdits(true);
+        }
+        await loadAdminOverview(token);
+        onStorefrontDataChanged();
+        notify('Catalogue item deleted.');
       }
-    }
-    if (ok) {
-      await loadAdminOverview(token || 'cloud');
-      onStorefrontDataChanged();
-      notify('Catalogue item deleted.');
+    } catch {
+      notify('Could not delete catalogue item.');
     }
   };
 
@@ -1161,22 +1302,10 @@ export function AdminDashboard({
     }
   };
 
-  const handleToggleReview = async (id: number, isPublished: boolean) => {
-    const target = reviews.find((r) => r.id === id);
-    if (isCloudAdmin && target?.firestoreDocId) {
-      await moderateCloudReview(target.firestoreDocId, isPublished);
-      await loadAdminOverview(token || 'cloud');
-      onStorefrontDataChanged();
-      return;
-    }
-
-    if (backendMode === 'cloud') {
-      notify('Built-in sample reviews stay visible by default.');
-      return;
-    }
-
-    if (token) {
-      const res = await fetch(`/api/admin/reviews/${id}`, {
+  const handleToggleReview = async (rev: CloudCustomerReview, isPublished: boolean) => {
+    if (!token) return;
+    if (rev.id < 10000) {
+      await fetch(`/api/admin/reviews/${rev.id}`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -1184,42 +1313,31 @@ export function AdminDashboard({
         },
         body: JSON.stringify({ isPublished }),
       });
-      if (res.ok) {
-        await loadAdminOverview(token);
-        onStorefrontDataChanged();
-      }
     }
+    if (rev.firestoreDocId && cloudIsAdmin) {
+      await moderateCloudReview(rev.firestoreDocId, isPublished);
+    }
+    await loadAdminOverview(token);
+    onStorefrontDataChanged();
   };
 
-  const handleDeleteReview = async (id: number) => {
-    const target = reviews.find((r) => r.id === id);
-    if (isCloudAdmin && target?.firestoreDocId) {
-      await deleteCloudReview(target.firestoreDocId);
-      await loadAdminOverview(token || 'cloud');
-      onStorefrontDataChanged();
-      notify('Review removed.');
-      return;
-    }
-
-    if (backendMode === 'cloud') {
-      notify('Built-in sample reviews cannot be removed from Cloud view.');
-      return;
-    }
-
-    if (token) {
-      const res = await fetch(`/api/admin/reviews/${id}`, {
+  const handleDeleteReview = async (rev: CloudCustomerReview) => {
+    if (!token) return;
+    if (rev.id < 10000) {
+      await fetch(`/api/admin/reviews/${rev.id}`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (res.ok) {
-        await loadAdminOverview(token);
-        onStorefrontDataChanged();
-        notify('Review removed.');
-      }
     }
+    if (rev.firestoreDocId && cloudIsAdmin) {
+      await deleteCloudReview(rev.firestoreDocId);
+    }
+    await loadAdminOverview(token);
+    onStorefrontDataChanged();
+    notify('Review removed.');
   };
 
-  // Auth Gate Screen
+  // Auth Gate Screen (Super Admin Login Only — No Sign-Up or Extra Login Options)
   if (!isAuthenticated) {
     return (
       <main className="min-h-[82vh] bg-[#F8F9FA] flex items-center justify-center p-4">
@@ -1235,140 +1353,114 @@ export function AdminDashboard({
             <Lock className="w-5 h-5 text-[#8B1E24]" />
           </div>
 
-          {!authStatus.loaded || backendMode === 'detecting' || !authReady ? (
-            <p className="text-sm text-[#6C757D] py-6">Checking admin security status...</p>
+          {!authStatus.loaded ? (
+            <p className="text-sm text-[#6C757D] py-6">Loading Super Admin login...</p>
+          ) : !serverReachable ? (
+            <div className="p-4 bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-2">
+              <p className="font-bold">Admin server is currently unreachable.</p>
+              <p>Please ensure the Node.js server is running and reload this page.</p>
+            </div>
           ) : (
             <div className="space-y-5">
-              {/* Primary Cloud Google Super Admin Sign-In (works everywhere: Dev, Shared, Vercel) */}
-              <div className="space-y-3">
-                <div>
-                  <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#8B1E24]">
-                    Cloud Super Admin
-                  </p>
-                  <h1 className="font-serif text-2xl font-semibold text-[#1E1E24] mt-1">
-                    Admin Sign In
-                  </h1>
-                  <p className="text-xs text-[#6C757D] mt-1.5 leading-relaxed">
-                    Sign in with Google Super Admin so logo, website photos, categories, and
-                    products save permanently to Cloud Firestore across all browsers and live URLs.
-                  </p>
-                </div>
-
-                {cloudAuthError && (
-                  <p className="p-3 bg-rose-50 border border-rose-200 text-xs text-rose-800">
-                    {cloudAuthError}
-                  </p>
-                )}
-
-                {firebaseUser && !isCloudAdmin ? (
-                  <div className="space-y-3">
-                    <p className="p-3 bg-rose-50 border border-rose-200 text-xs text-rose-800">
-                      Signed in as <strong>{firebaseUser.email}</strong>, which does not have Super
-                      Admin access.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => void signOutUser()}
-                      className="w-full py-3 bg-[#1E1E24] hover:bg-[#8B1E24] text-white text-xs font-bold uppercase tracking-[0.14em]"
-                    >
-                      Switch Google Account
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => void signInWithGoogle()}
-                    className="w-full py-3 bg-[#8B1E24] hover:bg-[#72161B] text-white text-xs font-bold uppercase tracking-[0.14em]"
-                  >
-                    Sign In with Google (Cloud Sync — Recommended)
-                  </button>
-                )}
+              <div>
+                <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#8B1E24]">
+                  Modern Cloth Store
+                </p>
+                <h1 className="font-serif text-2xl font-semibold text-[#1E1E24] mt-1">
+                  Super Admin Login
+                </h1>
+                <p className="text-xs text-[#6C757D] mt-1.5 leading-relaxed">
+                  {authStatus.isPermanent
+                    ? 'Enter your permanent Super Admin User ID and Password.'
+                    : 'Log in once using the one-time Super Admin User ID & Password below, then set your permanent credentials inside Super Admin Settings.'}
+                </p>
               </div>
 
-              {backendMode === 'express' && (
-                <>
-                  <div className="flex items-center gap-3">
-                    <div className="h-px flex-1 bg-neutral-200" />
-                    <span className="text-[10px] font-semibold uppercase tracking-wider text-[#6C757D]">
-                      Or Local Server Password
+              {!authStatus.isPermanent && authStatus.oneTimeCredentials && (
+                <div className="p-4 bg-[#FDF8F8] border border-[#8B1E24]/30 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#8B1E24] flex items-center gap-1.5">
+                      <KeyRound className="w-3.5 h-3.5" />
+                      One-Time Super Admin ID &amp; Password
                     </span>
-                    <div className="h-px flex-1 bg-neutral-200" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUsernameInput(authStatus.oneTimeCredentials?.username || '');
+                        setPasswordInput(authStatus.oneTimeCredentials?.password || '');
+                        setAuthError('');
+                      }}
+                      className="px-2.5 py-1 bg-[#8B1E24] hover:bg-[#72161B] text-white text-[10px] font-bold uppercase tracking-wider"
+                    >
+                      Auto-Fill
+                    </button>
                   </div>
-
-                  {!authStatus.configured ? (
-                    <form onSubmit={handleBootstrap} className="space-y-3">
-                      {authError && (
-                        <p className="p-3 bg-rose-50 border border-rose-200 text-xs text-rose-800">
-                          {authError}
-                        </p>
-                      )}
-                      <div>
-                        <label className="block text-xs font-semibold uppercase tracking-wider text-[#1E1E24] mb-1">
-                          New Server Password
-                        </label>
-                        <input
-                          type="password"
-                          required
-                          minLength={8}
-                          value={passwordInput}
-                          onChange={(e) => setPasswordInput(e.target.value)}
-                          placeholder="Minimum 8 characters"
-                          className="w-full px-3.5 py-2.5 border border-neutral-300 text-sm focus:outline-none focus:border-[#8B1E24]"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold uppercase tracking-wider text-[#1E1E24] mb-1">
-                          Confirm Password
-                        </label>
-                        <input
-                          type="password"
-                          required
-                          minLength={8}
-                          value={confirmPasswordInput}
-                          onChange={(e) => setConfirmPasswordInput(e.target.value)}
-                          placeholder="Repeat password"
-                          className="w-full px-3.5 py-2.5 border border-neutral-300 text-sm focus:outline-none focus:border-[#8B1E24]"
-                        />
-                      </div>
-                      <button
-                        type="submit"
-                        disabled={authBusy}
-                        className="w-full py-2.5 bg-[#1E1E24] hover:bg-[#34343D] text-white text-xs font-bold uppercase tracking-[0.14em]"
-                      >
-                        {authBusy ? 'Configuring...' : 'Create Server Password'}
-                      </button>
-                    </form>
-                  ) : (
-                    <form onSubmit={handleLogin} className="space-y-3">
-                      {authError && (
-                        <p className="p-3 bg-rose-50 border border-rose-200 text-xs text-rose-800">
-                          {authError}
-                        </p>
-                      )}
-                      <div>
-                        <label className="block text-xs font-semibold uppercase tracking-wider text-[#1E1E24] mb-1">
-                          Local Server Password
-                        </label>
-                        <input
-                          type="password"
-                          required
-                          value={passwordInput}
-                          onChange={(e) => setPasswordInput(e.target.value)}
-                          placeholder="Enter admin password"
-                          className="w-full px-3.5 py-2.5 border border-neutral-300 text-sm focus:outline-none focus:border-[#8B1E24]"
-                        />
-                      </div>
-                      <button
-                        type="submit"
-                        disabled={authBusy}
-                        className="w-full py-2.5 bg-[#1E1E24] hover:bg-[#34343D] text-white text-xs font-bold uppercase tracking-[0.14em]"
-                      >
-                        {authBusy ? 'Verifying...' : 'Sign In with Password'}
-                      </button>
-                    </form>
-                  )}
-                </>
+                  <div className="grid grid-cols-1 gap-1.5 text-xs bg-white border border-neutral-200 p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#6C757D]">One-Time User ID:</span>
+                      <code className="font-mono font-bold text-[#1E1E24] select-all">
+                        {authStatus.oneTimeCredentials.username}
+                      </code>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#6C757D]">One-Time Password:</span>
+                      <code className="font-mono font-bold text-[#1E1E24] select-all">
+                        {authStatus.oneTimeCredentials.password}
+                      </code>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-[#6C757D] leading-relaxed">
+                    Once you set your permanent User ID &amp; Password in Settings, these one-time
+                    credentials will disappear and never work again.
+                  </p>
+                </div>
               )}
+
+              <form onSubmit={handleLogin} className="space-y-4">
+                {authError && (
+                  <p className="p-3 bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                    {authError}
+                  </p>
+                )}
+
+                <div>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-[#1E1E24] mb-1">
+                    Super Admin User ID
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    autoComplete="username"
+                    value={usernameInput}
+                    onChange={(e) => setUsernameInput(e.target.value)}
+                    placeholder="Enter Super Admin User ID"
+                    className="w-full px-3.5 py-2.5 border border-neutral-300 text-sm focus:outline-none focus:border-[#8B1E24]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-[#1E1E24] mb-1">
+                    Password
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    autoComplete="current-password"
+                    value={passwordInput}
+                    onChange={(e) => setPasswordInput(e.target.value)}
+                    placeholder="Enter Super Admin Password"
+                    className="w-full px-3.5 py-2.5 border border-neutral-300 text-sm focus:outline-none focus:border-[#8B1E24]"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={authBusy}
+                  className="w-full py-3 bg-[#8B1E24] hover:bg-[#72161B] text-white text-xs font-bold uppercase tracking-[0.14em] transition-colors disabled:opacity-60"
+                >
+                  {authBusy ? 'Signing In...' : 'Log In to Super Admin'}
+                </button>
+              </form>
             </div>
           )}
         </div>
@@ -1518,10 +1610,8 @@ export function AdminDashboard({
           <button
             type="button"
             onClick={() => {
-              if (firebaseUser) {
-                void signOutUser();
-              }
-              setToken('');
+              updateTokenSession('');
+              void refreshAuthStatus('');
             }}
             className="flex-1 inline-flex items-center justify-center gap-2 px-3 py-2 bg-neutral-800 text-xs font-semibold text-neutral-300 hover:text-white"
           >
@@ -1550,38 +1640,140 @@ export function AdminDashboard({
               </div>
             )}
 
-            {isCloudAdmin ? (
-              <div className="flex items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-800">
-                  Cloud Database Connected ({firebaseUser?.email})
-                </span>
-                <button
-                  type="button"
-                  disabled={syncingCloud || !settingsForm}
-                  onClick={() => void handleSyncAllToCloud()}
-                  className="px-3 py-1.5 bg-[#1E1E24] hover:bg-[#8B1E24] text-white text-[11px] font-bold uppercase tracking-wider disabled:opacity-50"
-                >
-                  {syncingCloud ? 'Syncing...' : 'Sync All to Cloud DB'}
-                </button>
-              </div>
+            {authStatus.isPermanent ? (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-800">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                Super Admin: {authStatus.username}
+              </span>
             ) : (
-              <div className="flex items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 border border-amber-300 text-[11px] font-semibold text-amber-900">
-                  Local Mode Only · Connect Google Admin to sync across browsers
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void signInWithGoogle()}
-                  className="px-3 py-1.5 bg-[#8B1E24] hover:bg-[#72161B] text-white text-[11px] font-bold uppercase tracking-wider"
-                >
-                  Connect Cloud DB
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('cms')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 border border-amber-300 hover:border-[#8B1E24] text-[11px] font-semibold text-amber-900"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-[#8B1E24]" />
+                One-Time Login · Set Permanent ID &amp; Password in Settings
+              </button>
             )}
           </div>
         </header>
 
         <div className="p-6 lg:p-8 flex-1 space-y-6">
+          {/* Global Cloud Firestore Sync Panel (Visible only inside authenticated Super Admin Console) */}
+          <div
+            className={`p-4 border flex flex-col md:flex-row md:items-center justify-between gap-4 ${
+              cloudIsAdmin
+                ? 'bg-emerald-50/70 border-emerald-200'
+                : 'bg-amber-50 border-amber-300'
+            }`}
+          >
+            <div className="space-y-1">
+              <p
+                className={`text-xs font-bold uppercase tracking-wider flex items-center gap-2 ${
+                  cloudIsAdmin ? 'text-emerald-900' : 'text-amber-950'
+                }`}
+              >
+                {cloudIsAdmin ? (
+                  <Cloud className="w-4 h-4 text-emerald-700" />
+                ) : (
+                  <CloudOff className="w-4 h-4 text-[#8B1E24]" />
+                )}
+                <span>
+                  {cloudIsAdmin
+                    ? `Global Cloud Database Connected (${cloudUser?.email})`
+                    : 'Connect Global Cloud Database to Save Photos Across All Browsers & Public URL'}
+                </span>
+              </p>
+              <p className="text-xs text-[#6C757D] leading-relaxed">
+                {cloudIsAdmin
+                  ? `Every logo, homepage photo, face photo, category banner, and product image saves permanently to Firestore and serves everywhere.${
+                      cloudSyncedAt ? ` Last cloud sync: ${formatShortDate(cloudSyncedAt)}.` : ''
+                    }`
+                  : 'Right now edits save only on this local server instance. Connect your authorized owner account (joydutta398878@gmail.com) once so uploaded photos and logo show in every browser, incognito window, and public website link.'}
+              </p>
+              {cloudUser && !cloudIsAdmin && (
+                <p className="text-xs font-semibold text-rose-700">
+                  Signed in as {cloudUser.email} — please connect using the authorized owner email
+                  (joydutta398878@gmail.com).
+                </p>
+              )}
+              {(cloudAuthError || cloudSyncError) && (
+                <p className="text-xs text-rose-700 font-medium">
+                  {cloudSyncError || cloudAuthError}
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {cloudIsAdmin ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={cloudSyncing}
+                    onClick={() => void handlePublishAllToCloud(false)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#1E1E24] hover:bg-[#8B1E24] text-white text-xs font-bold uppercase tracking-wider transition-colors disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncing ? 'animate-spin' : ''}`} />
+                    <span>
+                      {cloudSyncing ? 'Syncing to Cloud...' : 'Sync All Photos & Data to Cloud DB'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      autoCloudReconcileRef.current = false;
+                      void disconnectCloudOwner();
+                    }}
+                    className="px-3 py-2 bg-white border border-neutral-300 text-xs font-semibold text-[#6C757D] hover:text-[#1E1E24]"
+                  >
+                    Disconnect
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={cloudAuthBusy}
+                  onClick={() => {
+                    clearCloudAuthError();
+                    setCloudSyncError('');
+                    autoCloudReconcileRef.current = false;
+                    void connectCloudOwner();
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#8B1E24] hover:bg-[#72161B] text-white text-xs font-bold uppercase tracking-wider transition-colors disabled:opacity-60"
+                >
+                  <Cloud className="w-3.5 h-3.5" />
+                  <span>
+                    {cloudAuthBusy ? 'Connecting...' : 'Connect Global Cloud Database'}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {!authStatus.isPermanent && (
+            <div className="bg-amber-50 border border-amber-300 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <p className="text-xs font-bold uppercase tracking-wider text-amber-900 flex items-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 text-[#8B1E24]" />
+                  Permanent Super Admin Credentials Not Set Yet
+                </p>
+                <p className="text-xs text-amber-800">
+                  You signed in using the one-time Super Admin credentials. Set your permanent
+                  User ID and Password in Settings to lock out one-time access forever.
+                </p>
+              </div>
+              {activeTab !== 'cms' && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('cms')}
+                  className="px-4 py-2 bg-[#8B1E24] hover:bg-[#72161B] text-white text-xs font-bold uppercase tracking-wider shrink-0"
+                >
+                  Open Settings
+                </button>
+              )}
+            </div>
+          )}
+
           {loadingData && !metrics ? (
             <p className="text-sm text-[#6C757D]">Loading store data...</p>
           ) : (
@@ -1865,6 +2057,132 @@ export function AdminDashboard({
               {/* TAB 3: SUPER ADMIN SETTINGS */}
               {activeTab === 'cms' && settingsForm && (
                 <div className="space-y-6 max-w-5xl">
+                  {/* SUPER ADMIN CREDENTIALS SETUP (PERMANENT USER ID & PASSWORD) */}
+                  <div className="bg-white border border-neutral-200 p-6 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 pb-4">
+                      <div>
+                        <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#8B1E24] flex items-center gap-1.5">
+                          <KeyRound className="w-3.5 h-3.5" /> Super Admin Account Security
+                        </p>
+                        <h3 className="text-base font-bold text-[#1E1E24] mt-0.5">
+                          {authStatus.isPermanent
+                            ? 'Update Permanent Super Admin User ID & Password'
+                            : 'Set Your Permanent Super Admin User ID & Password'}
+                        </h3>
+                        <p className="text-xs text-[#6C757D] mt-0.5">
+                          {authStatus.isPermanent
+                            ? `Active Permanent User ID: ${authStatus.username}. One-time login is permanently disabled.`
+                            : 'Save your permanent User ID and Password here. Once saved, the one-time credentials expire forever and only your permanent credentials can log in.'}
+                        </p>
+                      </div>
+                      <span
+                        className={`px-3 py-1 text-[11px] font-bold uppercase tracking-wider border ${
+                          authStatus.isPermanent
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            : 'bg-amber-50 border-amber-300 text-amber-900'
+                        }`}
+                      >
+                        {authStatus.isPermanent ? 'Permanent ID Active' : 'Setup Required'}
+                      </span>
+                    </div>
+
+                    {credError && (
+                      <p className="p-3 bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                        {credError}
+                      </p>
+                    )}
+                    {credSuccess && (
+                      <p className="p-3 bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">
+                        {credSuccess}
+                      </p>
+                    )}
+
+                    <form
+                      onSubmit={handleSavePermanentCredentials}
+                      className="grid grid-cols-1 md:grid-cols-2 gap-4"
+                    >
+                      {authStatus.isPermanent && (
+                        <div className="md:col-span-2">
+                          <label className="block text-xs font-semibold mb-1">
+                            Current Password
+                          </label>
+                          <input
+                            type="password"
+                            required
+                            autoComplete="current-password"
+                            value={credCurrentPassword}
+                            onChange={(e) => setCredCurrentPassword(e.target.value)}
+                            placeholder="Verify current permanent password"
+                            className="w-full md:max-w-md px-3 py-2 border border-neutral-300 text-sm"
+                          />
+                        </div>
+                      )}
+
+                      <div className="md:col-span-2">
+                        <label className="block text-xs font-semibold mb-1">
+                          Permanent Super Admin User ID
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          minLength={3}
+                          maxLength={64}
+                          autoComplete="username"
+                          value={credNewUsername}
+                          onChange={(e) => setCredNewUsername(e.target.value)}
+                          placeholder="e.g. joydutta or superadmin"
+                          className="w-full md:max-w-md px-3 py-2 border border-neutral-300 text-sm"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold mb-1">
+                          {authStatus.isPermanent ? 'New Permanent Password' : 'Permanent Password'}
+                        </label>
+                        <input
+                          type="password"
+                          required
+                          minLength={8}
+                          autoComplete="new-password"
+                          value={credNewPassword}
+                          onChange={(e) => setCredNewPassword(e.target.value)}
+                          placeholder="Minimum 8 characters"
+                          className="w-full px-3 py-2 border border-neutral-300 text-sm"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold mb-1">
+                          Confirm Permanent Password
+                        </label>
+                        <input
+                          type="password"
+                          required
+                          minLength={8}
+                          autoComplete="new-password"
+                          value={credConfirmPassword}
+                          onChange={(e) => setCredConfirmPassword(e.target.value)}
+                          placeholder="Re-enter permanent password"
+                          className="w-full px-3 py-2 border border-neutral-300 text-sm"
+                        />
+                      </div>
+
+                      <div className="md:col-span-2 pt-1">
+                        <button
+                          type="submit"
+                          disabled={credBusy}
+                          className="px-6 py-2.5 bg-[#1E1E24] hover:bg-[#8B1E24] text-white text-xs font-bold uppercase tracking-[0.14em] transition-colors disabled:opacity-60"
+                        >
+                          {credBusy
+                            ? 'Saving Credentials...'
+                            : authStatus.isPermanent
+                              ? 'Update Permanent ID & Password'
+                              : 'Save Permanent ID & Password'}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+
                   {/* UNIFIED ALL-WEBSITE PHOTOS STUDIO */}
                   <div className="bg-white border border-neutral-200 p-6 space-y-5">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-neutral-200 pb-4">
@@ -2023,8 +2341,7 @@ export function AdminDashboard({
                                                 (cur) => ({ ...cur, [slot.key]: url }),
                                                 `${slot.title} updated live.`
                                               );
-                                            },
-                                            slot.key === 'logoUrl'
+                                            }
                                           )
                                         }
                                       />
@@ -2586,11 +2903,8 @@ export function AdminDashboard({
                                 accept="image/*"
                                 className="hidden"
                                 onChange={(e) =>
-                                  handleImageFileUpload(
-                                    e,
-                                    (url) =>
-                                      setSettingsForm((s) => (s ? { ...s, logoUrl: url } : s)),
-                                    true
+                                  handleImageFileUpload(e, (url) =>
+                                    setSettingsForm((s) => (s ? { ...s, logoUrl: url } : s))
                                   )
                                 }
                               />
@@ -3278,7 +3592,7 @@ export function AdminDashboard({
                             <div className="flex items-start gap-2 shrink-0">
                               <button
                                 type="button"
-                                onClick={() => handleToggleReview(rev.id, !rev.isPublished)}
+                                onClick={() => handleToggleReview(rev, !rev.isPublished)}
                                 className={`px-3 py-1.5 font-semibold border ${
                                   rev.isPublished
                                     ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
@@ -3289,7 +3603,7 @@ export function AdminDashboard({
                               </button>
                               <button
                                 type="button"
-                                onClick={() => handleDeleteReview(rev.id)}
+                                onClick={() => handleDeleteReview(rev)}
                                 className="p-1.5 text-[#6C757D] hover:text-[#8B1E24]"
                                 aria-label="Delete review"
                               >

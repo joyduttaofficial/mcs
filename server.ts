@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import compression from 'compression';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import {
@@ -21,9 +22,12 @@ import {
   deleteProduct,
   deletePromoCode,
   deleteReview,
+  getAdminCredential,
   getDashboardMetrics,
   getProductById,
   getSiteSettings,
+  getSyncMetadata,
+  hasPermanentAdminCredential,
   listBranches,
   listCatalogue,
   listCategories,
@@ -34,6 +38,8 @@ import {
   listReviews,
   listSubscribers,
   lookupOrder,
+  markCloudSynced,
+  savePermanentAdminCredential,
   togglePromoCode,
   toggleReviewPublished,
   updateBranch,
@@ -60,11 +66,18 @@ function getEnvAdminPassword(): string {
   return (process.env.ADMIN_PASSWORD || '').trim();
 }
 
-function getStoredAdminCredential(): { password_hash: string; salt: string } | undefined {
-  return db.prepare('SELECT password_hash, salt FROM admin_credentials WHERE id = 1').get() as
-    | { password_hash: string; salt: string }
-    | undefined;
+function getEnvAdminUsername(): string {
+  return (process.env.ADMIN_USERNAME || 'superadmin').trim();
 }
+
+let oneTimeBootstrap: { username: string; password: string; active: boolean } =
+  hasPermanentAdminCredential()
+    ? { username: '', password: '', active: false }
+    : {
+        username: `superadmin-${crypto.randomBytes(2).toString('hex')}`,
+        password: crypto.randomBytes(8).toString('base64url'),
+        active: true,
+      };
 
 function verifyPasswordHash(password: string, hashHex: string, salt: string): boolean {
   const derived = crypto.scryptSync(password, salt, 64);
@@ -73,27 +86,38 @@ function verifyPasswordHash(password: string, hashHex: string, salt: string): bo
   return crypto.timingSafeEqual(derived, stored);
 }
 
-function verifyEnvPassword(candidate: string, configured: string): boolean {
+function verifyTimingSafeText(candidate: string, configured: string): boolean {
+  if (!candidate || !configured) return false;
   const a = crypto.createHash('sha256').update(candidate).digest();
   const b = crypto.createHash('sha256').update(configured).digest();
   return crypto.timingSafeEqual(a, b);
 }
 
-function signSessionToken(): string {
+interface SessionPayload {
+  role: 'admin';
+  username: string;
+  setupRequired: boolean;
+  exp: number;
+  nonce: string;
+}
+
+function signSessionToken(username: string, setupRequired: boolean): string {
   const payload = Buffer.from(
     JSON.stringify({
       role: 'admin',
+      username,
+      setupRequired,
       exp: Date.now() + SESSION_TTL_MS,
       nonce: crypto.randomBytes(8).toString('hex'),
-    })
+    } satisfies SessionPayload)
   ).toString('base64url');
   const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
 
-function verifySessionToken(token: string): boolean {
+function verifySessionToken(token: string): SessionPayload | null {
   const parts = token.split('.');
-  if (parts.length !== 2) return false;
+  if (parts.length !== 2) return null;
   const [payload, sig] = parts;
   const expectedSig = crypto
     .createHmac('sha256', SESSION_SECRET)
@@ -101,15 +125,21 @@ function verifySessionToken(token: string): boolean {
     .digest('base64url');
   const a = Buffer.from(sig);
   const b = Buffer.from(expectedSig);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
   try {
-    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
-      role?: string;
-      exp?: number;
-    };
-    return parsed.role === 'admin' && typeof parsed.exp === 'number' && parsed.exp > Date.now();
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as Partial<SessionPayload>;
+    if (parsed.role === 'admin' && typeof parsed.exp === 'number' && parsed.exp > Date.now()) {
+      return {
+        role: 'admin',
+        username: String(parsed.username || ''),
+        setupRequired: Boolean(parsed.setupRequired),
+        exp: parsed.exp,
+        nonce: String(parsed.nonce || ''),
+      };
+    }
+    return null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -161,14 +191,53 @@ function slugify(text: string): string {
     .replace(/(^-|-$)/g, '');
 }
 
+function resolveSiteOrigin(req: Request): string {
+  const configured = (process.env.APP_URL || '').trim();
+  if (configured) {
+    try {
+      const parsed = new URL(configured);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.origin;
+      }
+    } catch {
+      // ignore invalid APP_URL
+    }
+  }
+  const host = req.get('host');
+  if (host && !host.startsWith('127.0.0.1') && !host.startsWith('localhost')) {
+    const proto = req.protocol === 'https' || req.get('x-forwarded-proto') === 'https' ? 'https' : req.protocol;
+    return `${proto}://${host}`;
+  }
+  return 'https://modernclothstore.com';
+}
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
+  app.use(compression());
   app.use(express.json({ limit: '15mb' }));
 
   app.use(
     '/uploads',
     express.static(uploadsDir, {
+      maxAge: '7d',
       setHeaders: (res, filePath) => {
         res.setHeader('X-Content-Type-Options', 'nosniff');
         if (filePath.toLowerCase().endsWith('.svg')) {
@@ -191,6 +260,7 @@ async function startServer() {
       branches: listBranches(),
       catalogue: listCatalogue(),
       reviews: listReviews(true),
+      syncMeta: getSyncMetadata(),
     });
   });
 
@@ -438,68 +508,123 @@ async function startServer() {
     res.status(201).json(result);
   });
 
-  // Admin Auth Endpoints
+  // Admin Auth Endpoints (Super Admin Only — No Sign-Up)
   app.get('/api/admin/auth-status', (req, res) => {
-    const envPassword = getEnvAdminPassword();
-    const stored = getStoredAdminCredential();
+    const isPermanent = hasPermanentAdminCredential();
+    if (isPermanent && oneTimeBootstrap.active) {
+      oneTimeBootstrap = { username: '', password: '', active: false };
+    }
+    const stored = getAdminCredential();
     const token = extractBearerToken(req);
-    const authenticated = Boolean(token && verifySessionToken(token));
+    const session = token ? verifySessionToken(token) : null;
     res.json({
-      configured: Boolean(envPassword || stored),
-      envOverride: Boolean(envPassword),
-      authenticated,
+      authenticated: Boolean(session),
+      username: session?.username || (isPermanent ? stored?.username || '' : ''),
+      isPermanent,
+      setupRequired: !isPermanent,
+      oneTimeCredentials:
+        !isPermanent && oneTimeBootstrap.active
+          ? {
+              username: oneTimeBootstrap.username,
+              password: oneTimeBootstrap.password,
+            }
+          : null,
     });
   });
 
-  app.post('/api/admin/bootstrap', (req, res) => {
-    if (getEnvAdminPassword() || getStoredAdminCredential()) {
-      res.status(409).json({ error: 'Admin password is already configured.' });
-      return;
-    }
-    const password = String(req.body?.password || '');
-    if (password.length < 8) {
-      res.status(400).json({ error: 'Choose an admin password with at least 8 characters.' });
-      return;
-    }
-    const salt = crypto.randomBytes(16).toString('hex');
-    const hash = crypto.scryptSync(password, salt, 64).toString('hex');
-    db.prepare(
-      'INSERT INTO admin_credentials (id, password_hash, salt, created_at) VALUES (1, ?, ?, ?)'
-    ).run(hash, salt, new Date().toISOString());
-
-    const token = signSessionToken();
-    res.status(201).json({ token });
-  });
-
   app.post('/api/admin/login', (req, res) => {
+    const username = String(req.body?.username || '').trim();
     const password = String(req.body?.password || '');
-    if (!password) {
-      res.status(400).json({ error: 'Password is required.' });
+    if (!username || !password) {
+      res.status(400).json({ error: 'Super Admin User ID and Password are required.' });
       return;
     }
 
-    const envPassword = getEnvAdminPassword();
-    if (envPassword) {
-      if (!verifyEnvPassword(password, envPassword)) {
-        res.status(401).json({ error: 'Invalid admin password.' });
+    const isPermanent = hasPermanentAdminCredential();
+    const stored = getAdminCredential();
+
+    if (isPermanent && stored) {
+      const userOk = verifyTimingSafeText(username, stored.username);
+      const passOk = verifyPasswordHash(password, stored.password_hash, stored.salt);
+      if (!userOk || !passOk) {
+        res.status(401).json({ error: 'Invalid Super Admin User ID or Password.' });
         return;
       }
-      res.json({ token: signSessionToken() });
+      res.json({
+        token: signSessionToken(stored.username, false),
+        username: stored.username,
+        isPermanent: true,
+      });
       return;
     }
 
-    const stored = getStoredAdminCredential();
-    if (!stored) {
-      res.status(409).json({ error: 'Admin account not yet initialized.' });
+    const matchesOneTime =
+      oneTimeBootstrap.active &&
+      verifyTimingSafeText(username, oneTimeBootstrap.username) &&
+      verifyTimingSafeText(password, oneTimeBootstrap.password);
+
+    const envPassword = getEnvAdminPassword();
+    const matchesEnv =
+      Boolean(envPassword) &&
+      verifyTimingSafeText(username, getEnvAdminUsername()) &&
+      verifyTimingSafeText(password, envPassword);
+
+    if (!matchesOneTime && !matchesEnv) {
+      res.status(401).json({ error: 'Invalid One-Time Super Admin User ID or Password.' });
       return;
     }
 
-    if (!verifyPasswordHash(password, stored.password_hash, stored.salt)) {
-      res.status(401).json({ error: 'Invalid admin password.' });
+    res.json({
+      token: signSessionToken(username, true),
+      username,
+      isPermanent: false,
+    });
+  });
+
+  app.put('/api/admin/credentials', requireAdmin, (req, res) => {
+    const currentPassword = String(req.body?.currentPassword || '');
+    const newUsername = String(req.body?.newUsername || '').trim();
+    const newPassword = String(req.body?.newPassword || '');
+    const confirmPassword = String(req.body?.confirmPassword || '');
+
+    if (newUsername.length < 3 || newUsername.length > 64 || !/^[a-zA-Z0-9._@-]+$/.test(newUsername)) {
+      res.status(400).json({
+        error: 'User ID must be 3-64 characters using letters, numbers, dots, underscores, @, or hyphens.',
+      });
       return;
     }
 
-    res.json({ token: signSessionToken() });
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      res.status(400).json({ error: 'Permanent password must be at least 8 characters.' });
+      return;
+    }
+
+    if (newPassword !== confirmPassword) {
+      res.status(400).json({ error: 'Password and Confirm Password do not match.' });
+      return;
+    }
+
+    const isPermanent = hasPermanentAdminCredential();
+    const stored = getAdminCredential();
+    if (isPermanent && stored) {
+      if (!currentPassword || !verifyPasswordHash(currentPassword, stored.password_hash, stored.salt)) {
+        res.status(401).json({ error: 'Current password is incorrect.' });
+        return;
+      }
+    }
+
+    const salt = crypto.randomBytes(16).toString('hex');
+    const hash = crypto.scryptSync(newPassword, salt, 64).toString('hex');
+    savePermanentAdminCredential(newUsername, hash, salt);
+
+    oneTimeBootstrap = { username: '', password: '', active: false };
+
+    res.json({
+      ok: true,
+      username: newUsername,
+      isPermanent: true,
+      token: signSessionToken(newUsername, false),
+    });
   });
 
   // Protected Admin Endpoints
@@ -516,7 +641,15 @@ async function startServer() {
       reviews: listReviews(false),
       subscribers: listSubscribers(),
       settings: getSiteSettings(),
+      syncMeta: getSyncMetadata(),
     });
+  });
+
+  app.post('/api/admin/mark-cloud-synced', requireAdmin, (req, res) => {
+    const syncedAt = markCloudSynced(
+      typeof req.body?.syncedAt === 'string' ? req.body.syncedAt : undefined
+    );
+    res.json({ ok: true, cloudSyncedAt: syncedAt, syncMeta: getSyncMetadata() });
   });
 
   app.post('/api/admin/upload', requireAdmin, (req, res) => {
@@ -921,33 +1054,293 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // Search & AI Crawler Endpoints
+  app.get('/robots.txt', (req, res) => {
+    const origin = resolveSiteOrigin(req);
+    res.type('text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(
+      [
+        'User-agent: *',
+        'Allow: /',
+        'Disallow: /admin',
+        'Disallow: /api/',
+        '',
+        'User-agent: Googlebot',
+        'Allow: /',
+        'Disallow: /admin',
+        'Disallow: /api/',
+        '',
+        'User-agent: OAI-SearchBot',
+        'Allow: /',
+        'Disallow: /admin',
+        'Disallow: /api/',
+        '',
+        'User-agent: ChatGPT-User',
+        'Allow: /',
+        'Disallow: /admin',
+        'Disallow: /api/',
+        '',
+        'User-agent: GPTBot',
+        'Allow: /',
+        'Disallow: /admin',
+        'Disallow: /api/',
+        '',
+        'User-agent: PerplexityBot',
+        'Allow: /',
+        'Disallow: /admin',
+        'Disallow: /api/',
+        '',
+        'User-agent: ClaudeBot',
+        'Allow: /',
+        'Disallow: /admin',
+        'Disallow: /api/',
+        '',
+        'User-agent: Applebot-Extended',
+        'Allow: /',
+        'Disallow: /admin',
+        'Disallow: /api/',
+        '',
+        `Sitemap: ${origin}/sitemap.xml`,
+      ].join('\n')
+    );
+  });
+
+  app.get('/sitemap.xml', (req, res) => {
+    const origin = resolveSiteOrigin(req);
+    const staticRoutes = [
+      { path: '/', changefreq: 'daily', priority: '1.0' },
+      { path: '/shop', changefreq: 'daily', priority: '0.9' },
+      { path: '/new-arrivals', changefreq: 'daily', priority: '0.9' },
+      { path: '/catalogue', changefreq: 'weekly', priority: '0.8' },
+      { path: '/branches', changefreq: 'monthly', priority: '0.8' },
+      { path: '/about', changefreq: 'monthly', priority: '0.7' },
+      { path: '/contact', changefreq: 'monthly', priority: '0.7' },
+    ];
+    const products = listProducts();
+    const urls = [
+      ...staticRoutes.map(
+        (r) =>
+          `  <url>\n    <loc>${escapeXml(`${origin}${r.path}`)}</loc>\n    <changefreq>${r.changefreq}</changefreq>\n    <priority>${r.priority}</priority>\n  </url>`
+      ),
+      ...products.map((p) => {
+        const lastmod = p.createdAt ? p.createdAt.slice(0, 10) : '';
+        return [
+          '  <url>',
+          `    <loc>${escapeXml(`${origin}/product/${encodeURIComponent(p.slug)}`)}</loc>`,
+          ...(lastmod ? [`    <lastmod>${escapeXml(lastmod)}</lastmod>`] : []),
+          '    <changefreq>weekly</changefreq>',
+          '    <priority>0.8</priority>',
+          '  </url>',
+        ].join('\n');
+      }),
+    ];
+
+    res.type('application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(
+      `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>`
+    );
+  });
+
+  app.get('/llms.txt', (req, res) => {
+    const origin = resolveSiteOrigin(req);
+    const settings = getSiteSettings();
+    const categories = listCategories();
+    const branches = listBranches();
+    const featured = listProducts().slice(0, 12);
+
+    const lines = [
+      `# ${settings.brandName}`,
+      '',
+      `> ${settings.tagline || "Jashore's trusted destination for authentic fabrics, bespoke tailoring, and family fashion since 1983."}`,
+      '',
+      settings.aboutCopy || '',
+      '',
+      '## Key Pages',
+      `- [Home](${origin}/): Showroom highlights, seasonal arrivals, featured fabrics, location & hours.`,
+      `- [All Collections](${origin}/shop): Searchable catalogue of fabrics, suiting, shirting, sarees, panjabis & ready-to-wear.`,
+      `- [New Arrivals](${origin}/new-arrivals): Latest seasonal and festive collections.`,
+      `- [Fabric Archive & Swatch Book](${origin}/catalogue): GSM weights, fiber compositions, patterns & per-meter rates.`,
+      `- [Showrooms & Branches](${origin}/branches): Showroom addresses, hours & bespoke tailoring desks.`,
+      `- [Our Legacy (About Us)](${origin}/about): Heritage since 1983, leadership & milestones.`,
+      `- [Contact & Appointments](${origin}/contact): Bespoke tailoring consultations & customer care.`,
+      '',
+      '## Categories',
+      ...categories.map((c) => `- **${c.name}**: ${c.subtitle || c.description || c.slug}`),
+      '',
+      '## Featured Fabrics & Garments',
+      ...featured.map(
+        (p) =>
+          `- [${p.name}](${origin}/product/${encodeURIComponent(p.slug)}) (${p.fabricType || p.category}) — ${p.subtitle || p.description.slice(0, 100)}`
+      ),
+      '',
+      '## Showroom Locations & Contact',
+      ...branches.map((b) => `- **${b.name}** (${b.city}): ${b.address} · Hours: ${b.hours} · Tel: ${b.phone}`),
+      `- **HQ Address:** ${settings.hqAddress}`,
+      `- **Hours:** ${settings.showroomHours}`,
+      `- **Phone / WhatsApp:** ${settings.supportPhone}`,
+      `- **Email:** ${settings.contactEmail}`,
+    ];
+
+    res.type('text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(lines.join('\n'));
+  });
+
   // Vite middleware in dev, static serving in production
   const distDir = path.resolve(ROOT_DIR, 'dist');
   const indexHtmlPath = path.resolve(distDir, 'index.html');
 
   const mountProductionStatic = () => {
+    let cachedTemplate: string | null = null;
+
     app.use('/api/*', (_req, res) => {
       res.status(404).json({ error: 'API route not found.' });
     });
     app.use(
-      express.static(distDir, {
-        maxAge: '1h',
-        setHeaders: (res, filePath) => {
-          if (filePath.endsWith('index.html')) {
-            res.setHeader('Cache-Control', 'no-cache');
-          }
-        },
+      '/assets',
+      express.static(path.resolve(distDir, 'assets'), {
+        maxAge: '1y',
+        immutable: true,
       })
     );
-    app.get('*', (_req, res) => {
+    app.use(
+      '/src/assets',
+      express.static(path.resolve(distDir, 'src/assets'), {
+        maxAge: '7d',
+      })
+    );
+    app.use(
+      express.static(distDir, {
+        index: false,
+        maxAge: '1d',
+      })
+    );
+    app.get('*', (req, res) => {
       if (!fs.existsSync(indexHtmlPath)) {
         res
           .status(503)
           .send('Production frontend build missing. Run `npm run build` before starting.');
         return;
       }
+      if (!cachedTemplate) {
+        cachedTemplate = fs.readFileSync(indexHtmlPath, 'utf8');
+      }
+
+      const origin = resolveSiteOrigin(req);
+      const cleanPath = req.path === '/' ? '/' : req.path.replace(/\/+$/, '');
+      const canonicalUrl = `${origin}${cleanPath}`;
+      const settings = getSiteSettings();
+      const brand = settings.brandName || 'Modern Cloth Store';
+
+      let title = `${brand} — Fabrics & Family Fashion Since 1983`;
+      let description =
+        "Explore Jashore's trusted fabric & family fashion destination since 1983. Shop unstitched fabrics, sarees, panjabis, suiting & bespoke tailoring.";
+      let extraJsonLd = '';
+
+      if (cleanPath.startsWith('/shop')) {
+        title = `Collections | ${brand}`;
+        description =
+          'Browse unstitched fabrics, fine suiting, Egyptian cotton shirting, sarees, panjabis, and tailored menswear at Modern Cloth Store.';
+      } else if (cleanPath.startsWith('/new-arrivals')) {
+        title = `New Arrivals | ${brand}`;
+        description =
+          'Explore the latest festive sarees, seasonal panjabis, and fresh fabric weaves at Modern Cloth Store Jashore.';
+      } else if (cleanPath.startsWith('/catalogue')) {
+        title = `Fabric Archive & Swatch Book | ${brand}`;
+        description =
+          'Compare suiting and shirting fabric weights, fiber compositions, weaves, and per-meter pricing at Modern Cloth Store.';
+      } else if (cleanPath.startsWith('/branches')) {
+        title = `Showrooms & Branches | ${brand}`;
+        description =
+          'Visit Modern Cloth Store showrooms in Jashore for authentic fabrics, ready-to-wear fashion, and bespoke tailoring.';
+      } else if (cleanPath.startsWith('/about')) {
+        title = `Our Legacy Since 1983 | ${brand}`;
+        description =
+          'Discover how Modern Cloth Store grew from a 1983 Jashore roadside stall founded by Mr. Bishanatha Dutta into the region’s premier fabric house.';
+      } else if (cleanPath.startsWith('/contact')) {
+        title = `Contact & Showroom Appointments | ${brand}`;
+        description =
+          'Contact Modern Cloth Store in Jashore for bespoke tailoring appointments, fabric inquiries, and bridal or bulk orders.';
+      } else if (cleanPath.startsWith('/product/')) {
+        const slug = decodeURIComponent(cleanPath.replace('/product/', '').trim());
+        const product =
+          listProducts().find((p) => p.slug === slug || String(p.id) === slug) || null;
+        if (product) {
+          title = `${product.name} | ${brand}`;
+          description =
+            product.description.slice(0, 155) ||
+            `${product.name} — ${product.fabricType} available at ${brand}.`;
+          const productImage = product.imageUrl.startsWith('http')
+            ? product.imageUrl
+            : product.imageUrl.startsWith('/')
+              ? `${origin}${product.imageUrl}`
+              : `${origin}/src/assets/images/hero_tailored_suit_1795888771973.jpg`;
+          const ldObj = {
+            '@context': 'https://schema.org',
+            '@type': 'Product',
+            name: product.name,
+            sku: product.sku,
+            description: product.description,
+            image: productImage,
+            brand: { '@type': 'Brand', name: brand },
+            offers: {
+              '@type': 'Offer',
+              priceCurrency: 'BDT',
+              price: String(product.discountPrice ?? product.price),
+              availability:
+                product.stock > 0
+                  ? 'https://schema.org/InStock'
+                  : 'https://schema.org/OutOfStock',
+              url: canonicalUrl,
+            },
+          };
+          extraJsonLd = `<script type="application/ld+json">${JSON.stringify(ldObj).replace(/</g, '\\u003c')}</script>`;
+        }
+      }
+
+      const safeTitle = escapeHtmlAttr(title);
+      const safeDesc = escapeHtmlAttr(description);
+      const safeCanonical = escapeHtmlAttr(canonicalUrl);
+
+      let html = cachedTemplate
+        .replace(/<title>[\s\S]*?<\/title>/, `<title>${safeTitle}</title>`)
+        .replace(
+          /<meta\s+name="description"\s+content="[^"]*"\s*\/>/,
+          `<meta name="description" content="${safeDesc}" />`
+        )
+        .replace(
+          /<link\s+rel="canonical"\s+href="[^"]*"\s*\/>/,
+          `<link rel="canonical" href="${safeCanonical}" />`
+        )
+        .replace(
+          /<meta\s+property="og:url"\s+content="[^"]*"\s*\/>/,
+          `<meta property="og:url" content="${safeCanonical}" />`
+        )
+        .replace(
+          /<meta\s+property="og:title"\s+content="[^"]*"\s*\/>/,
+          `<meta property="og:title" content="${safeTitle}" />`
+        )
+        .replace(
+          /<meta\s+property="og:description"\s+content="[^"]*"\s*\/>/,
+          `<meta property="og:description" content="${safeDesc}" />`
+        )
+        .replace(
+          /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/>/,
+          `<meta name="twitter:title" content="${safeTitle}" />`
+        )
+        .replace(
+          /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/>/,
+          `<meta name="twitter:description" content="${safeDesc}" />`
+        );
+
+      if (extraJsonLd) {
+        html = html.replace('</head>', `  ${extraJsonLd}\n  </head>`);
+      }
+
       res.setHeader('Cache-Control', 'no-cache');
-      res.sendFile(indexHtmlPath);
+      res.type('html').send(html);
     });
   };
 

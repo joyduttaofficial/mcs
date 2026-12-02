@@ -127,6 +127,8 @@ export function HomePage({
               <img
                 src={settings.heroImageUrl}
                 alt={settings.heroHeadline}
+                fetchPriority="high"
+                decoding="async"
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-cover object-top lg:h-full"
               />
@@ -257,6 +259,8 @@ export function HomePage({
                   <img
                     src={cat.imageUrl}
                     alt={cat.name}
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
                   />
@@ -382,6 +386,8 @@ export function HomePage({
                 <img
                   src={settings.saleImageUrl}
                   alt={settings.saleHeadline}
+                  loading="lazy"
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover lg:h-full transition-transform duration-700 hover:scale-105"
                 />

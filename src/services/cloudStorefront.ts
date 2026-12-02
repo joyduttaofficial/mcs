@@ -34,6 +34,12 @@ export interface CloudCustomerReview extends CustomerReview {
   firestoreDocId?: string;
 }
 
+export interface StorefrontSyncMeta {
+  localEditAt: string;
+  cloudSyncedAt: string;
+  hasUnsyncedLocalEdits: boolean;
+}
+
 export interface StorefrontPayload {
   settings: SiteSettings;
   categories: CategoryItem[];
@@ -48,6 +54,7 @@ export interface StorefrontPayload {
   hasCloudBranches?: boolean;
   hasCloudCatalogue?: boolean;
   hasCloudReviews?: boolean;
+  settingsUpdatedAtIso?: string;
 }
 
 const RASTER_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
@@ -273,12 +280,18 @@ async function upsertSiteMedia(mediaId: string, rawDataUrl: string): Promise<str
   return `${MEDIA_POINTER_PREFIX}${id}`;
 }
 
-async function externalizeImageUrl(preferredMediaId: string, rawUrl: string): Promise<string> {
+async function externalizeImageUrl(
+  preferredMediaId: string,
+  rawUrl: string,
+  mediaOverrideMap?: Record<string, string>
+): Promise<string> {
   let url = (rawUrl || '').trim();
   if (!url) return '';
   if (url.startsWith(MEDIA_POINTER_PREFIX)) return url;
 
-  if (url.startsWith('/uploads/')) {
+  if (mediaOverrideMap && mediaOverrideMap[url]) {
+    url = mediaOverrideMap[url];
+  } else if (url.startsWith('/uploads/')) {
     url = await convertLocalUploadToDataUrl(url);
   }
 
@@ -298,7 +311,10 @@ function resolveMediaPointer(rawUrl: string | undefined, mediaMap: Map<string, s
   return rawUrl;
 }
 
-async function prepareSettingsForCloud(settings: SiteSettings): Promise<Record<string, unknown>> {
+async function prepareSettingsForCloud(
+  settings: SiteSettings,
+  mediaOverrideMap?: Record<string, string>
+): Promise<Record<string, unknown>> {
   const [
     logoUrl,
     heroImageUrl,
@@ -310,23 +326,23 @@ async function prepareSettingsForCloud(settings: SiteSettings): Promise<Record<s
     collections,
     leadershipTeam,
   ] = await Promise.all([
-    externalizeImageUrl('slot_logoUrl', settings.logoUrl || ''),
-    externalizeImageUrl('slot_heroImageUrl', settings.heroImageUrl || ''),
-    externalizeImageUrl('slot_saleImageUrl', settings.saleImageUrl || ''),
-    externalizeImageUrl('slot_aboutHeroImageUrl', settings.aboutHeroImageUrl || ''),
-    externalizeImageUrl('slot_shopBannerImageUrl', settings.shopBannerImageUrl || ''),
-    externalizeImageUrl('slot_contactHeroImageUrl', settings.contactHeroImageUrl || ''),
-    externalizeImageUrl('slot_footerPromoImageUrl', settings.footerPromoImageUrl || ''),
+    externalizeImageUrl('slot_logoUrl', settings.logoUrl || '', mediaOverrideMap),
+    externalizeImageUrl('slot_heroImageUrl', settings.heroImageUrl || '', mediaOverrideMap),
+    externalizeImageUrl('slot_saleImageUrl', settings.saleImageUrl || '', mediaOverrideMap),
+    externalizeImageUrl('slot_aboutHeroImageUrl', settings.aboutHeroImageUrl || '', mediaOverrideMap),
+    externalizeImageUrl('slot_shopBannerImageUrl', settings.shopBannerImageUrl || '', mediaOverrideMap),
+    externalizeImageUrl('slot_contactHeroImageUrl', settings.contactHeroImageUrl || '', mediaOverrideMap),
+    externalizeImageUrl('slot_footerPromoImageUrl', settings.footerPromoImageUrl || '', mediaOverrideMap),
     Promise.all(
       (settings.collections || []).slice(0, 12).map(async (c, i) => ({
         ...c,
-        imageUrl: await externalizeImageUrl(`col_${c.id || i}`, c.imageUrl || ''),
+        imageUrl: await externalizeImageUrl(`col_${c.id || i}`, c.imageUrl || '', mediaOverrideMap),
       }))
     ),
     Promise.all(
       (settings.leadershipTeam || []).slice(0, 20).map(async (m, i) => ({
         ...m,
-        photoUrl: await externalizeImageUrl(`face_${m.id || i}`, m.photoUrl || ''),
+        photoUrl: await externalizeImageUrl(`face_${m.id || i}`, m.photoUrl || '', mediaOverrideMap),
       }))
     ),
   ]);
@@ -392,6 +408,7 @@ export async function loadCloudStorefront(): Promise<StorefrontPayload> {
   let hasCloudBranches = false;
   let hasCloudCatalogue = false;
   let hasCloudReviews = false;
+  let settingsUpdatedAtIso = '';
 
   const mediaMap = new Map<string, string>();
 
@@ -423,7 +440,8 @@ export async function loadCloudStorefront(): Promise<StorefrontPayload> {
   }
 
   if (settingsRes.status === 'fulfilled' && settingsRes.value.exists()) {
-    const raw = settingsRes.value.data() as Partial<SiteSettings>;
+    const raw = settingsRes.value.data() as Partial<SiteSettings> & { updatedAt?: unknown };
+    settingsUpdatedAtIso = raw.updatedAt ? toIsoDate(raw.updatedAt) : '';
     const merged: SiteSettings = { ...DEFAULT_STOREFRONT_SETTINGS, ...raw };
     settings = {
       ...merged,
@@ -557,6 +575,7 @@ export async function loadCloudStorefront(): Promise<StorefrontPayload> {
     hasCloudBranches,
     hasCloudCatalogue,
     hasCloudReviews,
+    settingsUpdatedAtIso,
   };
 }
 
@@ -680,21 +699,25 @@ export async function publishEntireStorefrontToCloud(data: {
   products: Product[];
   branches: Branch[];
   catalogue: CatalogueItem[];
+  mediaOverrideMap?: Record<string, string>;
 }): Promise<void> {
-  await saveCloudSettings(data.settings);
+  await saveCloudSettings(data.settings, data.mediaOverrideMap);
   await Promise.all([
-    ...data.categories.map((c) => saveCloudCategory(c, data.categories, false)),
-    ...data.products.map((p) => saveCloudProduct(p, data.products, false)),
+    ...data.categories.map((c) => saveCloudCategory(c, data.categories, false, data.mediaOverrideMap)),
+    ...data.products.map((p) => saveCloudProduct(p, data.products, false, data.mediaOverrideMap)),
     ...data.branches.map((b) => saveCloudBranch(b, data.branches, false)),
-    ...data.catalogue.map((c) => saveCloudCatalogueItem(c, data.catalogue, false)),
+    ...data.catalogue.map((c) => saveCloudCatalogueItem(c, data.catalogue, false, data.mediaOverrideMap)),
   ]);
 }
 
-export async function saveCloudSettings(settings: SiteSettings): Promise<void> {
+export async function saveCloudSettings(
+  settings: SiteSettings,
+  mediaOverrideMap?: Record<string, string>
+): Promise<void> {
   const ref = doc(db, 'storefront', 'settings');
   const [existing, payload] = await Promise.all([
     getDoc(ref),
-    prepareSettingsForCloud(settings),
+    prepareSettingsForCloud(settings, mediaOverrideMap),
   ]);
   if (existing.exists()) {
     await updateDoc(ref, payload);
@@ -706,7 +729,8 @@ export async function saveCloudSettings(settings: SiteSettings): Promise<void> {
 export async function saveCloudCategory(
   input: Partial<CategoryItem> & { id?: number },
   existingList: CategoryItem[],
-  seedIfMissing = true
+  seedIfMissing = true,
+  mediaOverrideMap?: Record<string, string>
 ): Promise<void> {
   if (seedIfMissing) {
     await ensureCloudCatalogSeeded({ categories: existingList });
@@ -715,7 +739,7 @@ export async function saveCloudCategory(
   const ref = doc(db, 'site_categories', `cat_${id}`);
   const [snap, storedImageUrl] = await Promise.all([
     getDoc(ref),
-    externalizeImageUrl(`cat_${id}`, input.imageUrl || ''),
+    externalizeImageUrl(`cat_${id}`, input.imageUrl || '', mediaOverrideMap),
   ]);
   const fields = {
     name: clampString(input.name || 'Category', 120) || 'Category',
@@ -742,7 +766,8 @@ export async function deleteCloudCategory(id: number): Promise<void> {
 export async function saveCloudProduct(
   input: Partial<Product> & { id?: number },
   existingList: Product[],
-  seedIfMissing = true
+  seedIfMissing = true,
+  mediaOverrideMap?: Record<string, string>
 ): Promise<void> {
   if (seedIfMissing) {
     await ensureCloudCatalogSeeded({ products: existingList });
@@ -751,7 +776,7 @@ export async function saveCloudProduct(
   const ref = doc(db, 'site_products', `prod_${id}`);
   const [snap, storedImageUrl] = await Promise.all([
     getDoc(ref),
-    externalizeImageUrl(`prod_${id}`, input.imageUrl || ''),
+    externalizeImageUrl(`prod_${id}`, input.imageUrl || '', mediaOverrideMap),
   ]);
   const fields = {
     name: clampString(input.name || 'Product', 160) || 'Product',
@@ -829,7 +854,8 @@ export async function deleteCloudBranch(id: number): Promise<void> {
 export async function saveCloudCatalogueItem(
   input: Partial<CatalogueItem> & { id?: number },
   existingList: CatalogueItem[],
-  seedIfMissing = true
+  seedIfMissing = true,
+  mediaOverrideMap?: Record<string, string>
 ): Promise<void> {
   if (seedIfMissing) {
     await ensureCloudCatalogSeeded({ catalogue: existingList });
@@ -838,7 +864,7 @@ export async function saveCloudCatalogueItem(
   const ref = doc(db, 'site_catalogue', `catlog_${id}`);
   const [snap, storedImageUrl] = await Promise.all([
     getDoc(ref),
-    externalizeImageUrl(`catlog_${id}`, input.imageUrl || ''),
+    externalizeImageUrl(`catlog_${id}`, input.imageUrl || '', mediaOverrideMap),
   ]);
   const fields = {
     title: clampString(input.title || 'Fabric Swatch', 160) || 'Fabric Swatch',

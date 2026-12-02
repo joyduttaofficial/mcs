@@ -102,6 +102,8 @@ export function Footer({
                   <img
                     src={settings.footerPromoImageUrl}
                     alt={settings.footerPromoTitle}
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                   />
@@ -228,7 +230,7 @@ export function Footer({
                   onClick={() => onNavigate('admin')}
                   className="text-xs text-neutral-400 hover:text-white transition-colors text-left"
                 >
-                  Super Admin Settings
+                  Super Admin Login
                 </button>
               </li>
             </ul>

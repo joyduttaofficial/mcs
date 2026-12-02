@@ -24,7 +24,9 @@ const SERVER_DIR = import.meta.dirname ?? path.dirname(fileURLToPath(import.meta
 const ROOT_DIR = path.resolve(SERVER_DIR, '..');
 
 function resolveWritableDataDirs(): { dataDir: string; uploadsDir: string } {
+  const envDataDir = (process.env.MCS_DATA_DIR || '').trim();
   const candidates = [
+    ...(envDataDir ? [path.resolve(envDataDir)] : []),
     path.resolve(ROOT_DIR, 'data'),
     path.resolve(process.cwd(), 'data'),
     path.resolve(os.tmpdir(), 'mcs-data'),
@@ -56,17 +58,54 @@ const dataDir = resolvedDirs.dataDir;
 export const uploadsDir = resolvedDirs.uploadsDir;
 
 const dbPath = path.resolve(dataDir, 'modern_cloth_store.db');
-export const db = new DatabaseSync(dbPath);
 
-db.exec('PRAGMA journal_mode = WAL;');
-db.exec('PRAGMA foreign_keys = ON;');
+function openResilientDatabase(filePath: string): DatabaseSync {
+  const initPragmas = (conn: DatabaseSync) => {
+    conn.exec('PRAGMA busy_timeout = 5000;');
+    try {
+      conn.exec('PRAGMA journal_mode = DELETE;');
+    } catch {
+      // Keep running if another active process temporarily holds a journal lock
+    }
+    conn.exec('PRAGMA foreign_keys = ON;');
+  };
+
+  try {
+    const instance = new DatabaseSync(filePath);
+    initPragmas(instance);
+    return instance;
+  } catch {
+    const walPath = `${filePath}-wal`;
+    const shmPath = `${filePath}-shm`;
+    if (fs.existsSync(shmPath) && (!fs.existsSync(walPath) || fs.statSync(walPath).size === 0)) {
+      try {
+        fs.unlinkSync(shmPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+      try {
+        if (fs.existsSync(walPath)) fs.unlinkSync(walPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+    }
+    const retry = new DatabaseSync(filePath);
+    initPragmas(retry);
+    return retry;
+  }
+}
+
+export const db = openResilientDatabase(dbPath);
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS admin_credentials (
     id INTEGER PRIMARY KEY CHECK (id = 1),
+    username TEXT NOT NULL DEFAULT '',
     password_hash TEXT NOT NULL,
     salt TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    is_permanent INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT ''
   );
 
   CREATE TABLE IF NOT EXISTS site_settings (
@@ -191,6 +230,24 @@ db.exec(`
     created_at TEXT NOT NULL
   );
 `);
+
+function ensureAdminCredentialsSchema(): void {
+  const cols = db
+    .prepare('PRAGMA table_info(admin_credentials)')
+    .all() as Array<{ name: string }>;
+  const names = new Set(cols.map((c) => c.name));
+  if (!names.has('username')) {
+    db.exec("ALTER TABLE admin_credentials ADD COLUMN username TEXT NOT NULL DEFAULT '';");
+  }
+  if (!names.has('is_permanent')) {
+    db.exec('ALTER TABLE admin_credentials ADD COLUMN is_permanent INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!names.has('updated_at')) {
+    db.exec("ALTER TABLE admin_credentials ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';");
+  }
+}
+
+ensureAdminCredentialsSchema();
 
 export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   brandName: 'Modern Cloth Store',
@@ -1381,6 +1438,48 @@ function mapReview(row: Record<string, unknown>): CustomerReview {
   };
 }
 
+function setSiteSettingValue(key: string, value: string): void {
+  db.prepare(
+    'INSERT INTO site_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+  ).run(key, value);
+}
+
+function getSiteSettingValue(key: string): string {
+  const row = db.prepare('SELECT value FROM site_settings WHERE key = ?').get(key) as
+    | { value: string }
+    | undefined;
+  return row ? String(row.value || '') : '';
+}
+
+export function markLocalAdminEdit(): string {
+  const now = new Date().toISOString();
+  setSiteSettingValue('local_edit_at', now);
+  return now;
+}
+
+export function markCloudSynced(syncedAtIso?: string): string {
+  const now = syncedAtIso || new Date().toISOString();
+  setSiteSettingValue('cloud_synced_at', now);
+  return now;
+}
+
+export function getSyncMetadata(): {
+  localEditAt: string;
+  cloudSyncedAt: string;
+  hasUnsyncedLocalEdits: boolean;
+} {
+  const localEditAt = getSiteSettingValue('local_edit_at');
+  const cloudSyncedAt = getSiteSettingValue('cloud_synced_at');
+  const localMs = localEditAt ? Date.parse(localEditAt) : 0;
+  const syncedMs = cloudSyncedAt ? Date.parse(cloudSyncedAt) : 0;
+  const hasUnsyncedLocalEdits = Boolean(localMs > 0 && localMs > syncedMs);
+  return {
+    localEditAt,
+    cloudSyncedAt,
+    hasUnsyncedLocalEdits,
+  };
+}
+
 export function getSiteSettings(): SiteSettings {
   const row = db.prepare('SELECT value FROM site_settings WHERE key = ?').get('main') as
     | { value: string }
@@ -1395,9 +1494,8 @@ export function getSiteSettings(): SiteSettings {
 
 export function updateSiteSettings(settings: SiteSettings): SiteSettings {
   const merged: SiteSettings = { ...DEFAULT_SITE_SETTINGS, ...settings };
-  db.prepare(
-    'INSERT INTO site_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
-  ).run('main', JSON.stringify(merged));
+  setSiteSettingValue('main', JSON.stringify(merged));
+  markLocalAdminEdit();
   return merged;
 }
 
@@ -1421,6 +1519,7 @@ export function createCategory(input: Omit<CategoryItem, 'id'>): CategoryItem {
       input.imageUrl,
       input.displayOrder
     );
+  markLocalAdminEdit();
   const row = db.prepare('SELECT * FROM categories WHERE id = ?').get(Number(res.lastInsertRowid))!;
   return mapCategory(row);
 }
@@ -1435,12 +1534,17 @@ export function updateCategory(
   db.prepare(
     'UPDATE categories SET name = ?, slug = ?, subtitle = ?, description = ?, image_url = ?, display_order = ? WHERE id = ?'
   ).run(next.name, next.slug, next.subtitle, next.description, next.imageUrl, next.displayOrder, id);
+  markLocalAdminEdit();
   return mapCategory(db.prepare('SELECT * FROM categories WHERE id = ?').get(id)!);
 }
 
 export function deleteCategory(id: number): boolean {
   const res = db.prepare('DELETE FROM categories WHERE id = ?').run(id);
-  return Number(res.changes) > 0;
+  if (Number(res.changes) > 0) {
+    markLocalAdminEdit();
+    return true;
+  }
+  return false;
 }
 
 export function listProducts(): Product[] {
@@ -1481,6 +1585,7 @@ export function createProduct(input: Omit<Product, 'id' | 'createdAt'>): Product
       input.isNewArrival ? 1 : 0,
       now
     );
+  markLocalAdminEdit();
   return getProductById(Number(res.lastInsertRowid))!;
 }
 
@@ -1515,12 +1620,17 @@ export function updateProduct(
     next.isNewArrival ? 1 : 0,
     id
   );
+  markLocalAdminEdit();
   return getProductById(id);
 }
 
 export function deleteProduct(id: number): boolean {
   const res = db.prepare('DELETE FROM products WHERE id = ?').run(id);
-  return Number(res.changes) > 0;
+  if (Number(res.changes) > 0) {
+    markLocalAdminEdit();
+    return true;
+  }
+  return false;
 }
 
 export function listOrders(): Order[] {
@@ -1693,6 +1803,7 @@ export function createBranch(input: Omit<Branch, 'id'>): Branch {
       input.hasTailoring ? 1 : 0,
       input.isFlagship ? 1 : 0
     );
+  markLocalAdminEdit();
   const row = db.prepare('SELECT * FROM branches WHERE id = ?').get(Number(res.lastInsertRowid))!;
   return mapBranch(row);
 }
@@ -1715,13 +1826,18 @@ export function updateBranch(id: number, input: Partial<Omit<Branch, 'id'>>): Br
     next.isFlagship ? 1 : 0,
     id
   );
+  markLocalAdminEdit();
   const updated = db.prepare('SELECT * FROM branches WHERE id = ?').get(id)!;
   return mapBranch(updated);
 }
 
 export function deleteBranch(id: number): boolean {
   const res = db.prepare('DELETE FROM branches WHERE id = ?').run(id);
-  return Number(res.changes) > 0;
+  if (Number(res.changes) > 0) {
+    markLocalAdminEdit();
+    return true;
+  }
+  return false;
 }
 
 export function listCatalogue(): CatalogueItem[] {
@@ -1749,6 +1865,7 @@ export function createCatalogueItem(input: Omit<CatalogueItem, 'id'>): Catalogue
       input.description,
       input.imageUrl
     );
+  markLocalAdminEdit();
   const row = db
     .prepare('SELECT * FROM catalogue_items WHERE id = ?')
     .get(Number(res.lastInsertRowid))!;
@@ -1781,12 +1898,17 @@ export function updateCatalogueItem(
     next.imageUrl,
     id
   );
+  markLocalAdminEdit();
   return mapCatalogue(db.prepare('SELECT * FROM catalogue_items WHERE id = ?').get(id)!);
 }
 
 export function deleteCatalogueItem(id: number): boolean {
   const res = db.prepare('DELETE FROM catalogue_items WHERE id = ?').run(id);
-  return Number(res.changes) > 0;
+  if (Number(res.changes) > 0) {
+    markLocalAdminEdit();
+    return true;
+  }
+  return false;
 }
 
 export function listPromoCodes(): PromoCode[] {
@@ -2008,4 +2130,44 @@ export function getDashboardMetrics(): DashboardMetrics {
     unreadInquiries,
     totalReviews,
   };
+}
+
+export interface AdminCredentialRecord {
+  username: string;
+  password_hash: string;
+  salt: string;
+  is_permanent: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export function getAdminCredential(): AdminCredentialRecord | undefined {
+  return db
+    .prepare(
+      'SELECT username, password_hash, salt, is_permanent, created_at, updated_at FROM admin_credentials WHERE id = 1'
+    )
+    .get() as AdminCredentialRecord | undefined;
+}
+
+export function hasPermanentAdminCredential(): boolean {
+  const row = getAdminCredential();
+  return Boolean(row && row.is_permanent === 1 && row.username.trim().length > 0);
+}
+
+export function savePermanentAdminCredential(
+  username: string,
+  passwordHash: string,
+  salt: string
+): void {
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO admin_credentials (id, username, password_hash, salt, is_permanent, created_at, updated_at)
+     VALUES (1, ?, ?, ?, 1, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       username = excluded.username,
+       password_hash = excluded.password_hash,
+       salt = excluded.salt,
+       is_permanent = 1,
+       updated_at = excluded.updated_at`
+  ).run(username, passwordHash, salt, now, now);
 }

@@ -22,7 +22,6 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useAuth } from '../contexts/AuthContext';
 import { isJsonResponse } from '../services/cloudStorefront';
 import type {
   CustomerReview,
@@ -53,6 +52,10 @@ function LeadershipPortrait({
   featured?: boolean;
 }) {
   const [imgErr, setImgErr] = useState(false);
+
+  useEffect(() => {
+    setImgErr(false);
+  }, [member.photoUrl]);
 
   if (member.photoUrl && !imgErr) {
     return (
@@ -699,7 +702,6 @@ export function ContactPage({
   reviews: CustomerReview[];
   onReviewSubmitted: (review: CustomerReview) => void;
 }) {
-  const { user, profile, privateContact, logInquiryToFirestore } = useAuth();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
@@ -711,14 +713,6 @@ export function ContactPage({
   const [submitted, setSubmitted] = useState(false);
   const [whatsappDispatchUrl, setWhatsappDispatchUrl] = useState('');
   const [error, setError] = useState('');
-
-  useEffect(() => {
-    if (user) {
-      setName((prev) => prev || profile?.displayName || user.displayName || '');
-      setEmail((prev) => prev || privateContact?.email || user.email || '');
-      setPhone((prev) => prev || privateContact?.phone || '');
-    }
-  }, [user, profile, privateContact]);
 
   const whatsappDigits = (settings.whatsappPhone || '+8801753503305').replace(/\D+/g, '');
   const mapsUrl = `https://maps.google.com/?q=${encodeURIComponent(
@@ -756,14 +750,7 @@ export function ContactPage({
         // Express route absent on static host -> fall through cleanly
       }
 
-      if (user) {
-        await logInquiryToFirestore({
-          subject: computedSubject,
-          message: `From: ${name} (${phone || email})\n${message}`,
-          preferredBranch: settings.hqAddress,
-        });
-      } else if (!handledViaExpress) {
-        // Provide direct WhatsApp + showroom dispatch confirmation when static CDN has no Express API
+      if (!handledViaExpress) {
         const whatsappText = encodeURIComponent(
           `Hello Modern Cloth Store Jashore,\nName: ${name}\nPhone: ${phone}\nSubject: ${computedSubject}\nMessage: ${message}`
         );

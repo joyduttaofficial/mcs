@@ -131,6 +131,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Ensure Firebase Auth ID token is ready before issuing Firestore reads/writes
       await firebaseUser.getIdToken();
 
+      const isBootstrappedOwner =
+        firebaseUser.emailVerified &&
+        firebaseUser.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
+
+      if (isBootstrappedOwner) {
+        setIsAdmin(true);
+      }
+
       const userPath = `users/${firebaseUser.uid}`;
       const userRef = doc(db, 'users', firebaseUser.uid);
 
@@ -143,71 +151,66 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         ? clampString(firebaseUser.photoURL, BLUEPRINT_LIMITS.userAccount.photoUrlMax)
         : '';
 
-      let existingUserSnap: DocumentSnapshot | null = null;
       try {
-        existingUserSnap = await getServerDocWithOfflineFallback(userRef);
-      } catch (error) {
-        handleFirestoreError(error, OperationType.GET, userPath);
-      }
-
-      if (existingUserSnap && !existingUserSnap.exists()) {
-        const accountPayload: Record<string, unknown> = {
-          uid: firebaseUser.uid,
-          displayName: safeDisplayName,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        };
-        if (safePhoto) accountPayload.photoUrl = safePhoto;
-        try {
-          await setDoc(userRef, accountPayload);
-        } catch (error) {
-          // If a concurrent session/tab created the doc first, setDoc is evaluated as update and denied.
-          // Re-check server state before failing.
-          const recheck = await getServerDocWithOfflineFallback(userRef).catch(() => null);
-          if (!recheck || !recheck.exists()) {
-            handleFirestoreError(error, OperationType.WRITE, userPath);
+        const existingUserSnap = await getServerDocWithOfflineFallback(userRef);
+        if (!existingUserSnap.exists()) {
+          const accountPayload: Record<string, unknown> = {
+            uid: firebaseUser.uid,
+            displayName: safeDisplayName,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          if (safePhoto) accountPayload.photoUrl = safePhoto;
+          try {
+            await setDoc(userRef, accountPayload);
+          } catch (error) {
+            const recheck = await getServerDocWithOfflineFallback(userRef).catch(() => null);
+            if (!recheck || !recheck.exists()) {
+              handleFirestoreError(error, OperationType.WRITE, userPath);
+            }
           }
         }
+      } catch (err) {
+        if (!isBootstrappedOwner) {
+          throw err;
+        }
+        console.warn('Skipping optional owner profile doc sync:', err);
       }
 
       const privatePath = `users/${firebaseUser.uid}/private/contact`;
       const privateRef = doc(db, 'users', firebaseUser.uid, 'private', 'contact');
 
-      let existingPrivateSnap: DocumentSnapshot | null = null;
       try {
-        existingPrivateSnap = await getServerDocWithOfflineFallback(privateRef);
-      } catch (error) {
-        handleFirestoreError(error, OperationType.GET, privatePath);
-      }
-
-      if (existingPrivateSnap && !existingPrivateSnap.exists()) {
-        const privatePayload: Record<string, unknown> = {
-          uid: firebaseUser.uid,
-          updatedAt: serverTimestamp(),
-        };
-        if (firebaseUser.email) {
-          privatePayload.email = clampString(
-            firebaseUser.email,
-            BLUEPRINT_LIMITS.userPrivate.emailMax
-          );
-        }
-        try {
-          await setDoc(privateRef, privatePayload);
-        } catch (error) {
-          const recheckPrivate = await getServerDocWithOfflineFallback(privateRef).catch(() => null);
-          if (!recheckPrivate || !recheckPrivate.exists()) {
-            handleFirestoreError(error, OperationType.WRITE, privatePath);
+        const existingPrivateSnap = await getServerDocWithOfflineFallback(privateRef);
+        if (!existingPrivateSnap.exists()) {
+          const privatePayload: Record<string, unknown> = {
+            uid: firebaseUser.uid,
+            updatedAt: serverTimestamp(),
+          };
+          if (firebaseUser.email) {
+            privatePayload.email = clampString(
+              firebaseUser.email,
+              BLUEPRINT_LIMITS.userPrivate.emailMax
+            );
+          }
+          try {
+            await setDoc(privateRef, privatePayload);
+          } catch (error) {
+            const recheckPrivate = await getServerDocWithOfflineFallback(privateRef).catch(() => null);
+            if (!recheckPrivate || !recheckPrivate.exists()) {
+              handleFirestoreError(error, OperationType.WRITE, privatePath);
+            }
           }
         }
+      } catch (err) {
+        if (!isBootstrappedOwner) {
+          throw err;
+        }
+        console.warn('Skipping optional owner private contact sync:', err);
       }
 
-      // Check admin status
-      if (
-        firebaseUser.emailVerified &&
-        firebaseUser.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL
-      ) {
-        setIsAdmin(true);
-      } else {
+      // Check admin status if not already bootstrapped owner
+      if (!isBootstrappedOwner) {
         try {
           const adminSnap = await getServerDocWithOfflineFallback(
             doc(db, 'admins', firebaseUser.uid)
@@ -240,11 +243,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setUserDocReady(false);
         return;
       }
+      if (
+        firebaseUser.emailVerified &&
+        firebaseUser.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL
+      ) {
+        setIsAdmin(true);
+      }
       void ensurePatronDocuments(firebaseUser).catch((err) => {
         setAuthError(
           err instanceof Error && !err.message.startsWith('{')
             ? err.message
-            : 'Unable to sync your patron profile right now. Please try signing in again.'
+            : 'Unable to sync owner profile right now. Cloud database access remains active if verified.'
         );
       });
     });
@@ -258,7 +267,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    const userPath = `users/${user.uid}`;
     const unsubUser = onSnapshot(
       doc(db, 'users', user.uid),
       (snap) => {
@@ -272,11 +280,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, userPath);
+        console.warn('Firestore user profile snapshot skipped:', error.message);
       }
     );
 
-    const privatePath = `users/${user.uid}/private/contact`;
     const unsubPrivate = onSnapshot(
       doc(db, 'users', user.uid, 'private', 'contact'),
       (snap) => {
@@ -292,11 +299,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, privatePath);
+        console.warn('Firestore private contact snapshot skipped:', error.message);
       }
     );
 
-    const wishlistPath = `users/${user.uid}/wishlist`;
     const unsubWishlist = onSnapshot(
       collection(db, 'users', user.uid, 'wishlist'),
       (snap) => {
@@ -308,11 +314,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setCloudWishlistIds(ids);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, wishlistPath);
+        console.warn('Firestore wishlist snapshot skipped:', error.message);
       }
     );
 
-    const inquiriesPath = `users/${user.uid}/inquiries`;
     const unsubInquiries = onSnapshot(
       query(collection(db, 'users', user.uid, 'inquiries'), orderBy('createdAt', 'desc')),
       (snap) => {
@@ -331,7 +336,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setCloudInquiries(items);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, inquiriesPath);
+        console.warn('Firestore inquiries snapshot skipped:', error.message);
       }
     );
 

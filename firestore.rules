@@ -558,7 +558,7 @@ service cloud.firestore {
     match /storefront/{docId} {
       allow get: if isValidId(docId)
         && docId == 'settings'
-        && (existing().isPublished == true || isAdmin());
+        && (isAdmin() || (resource != null && existing().isPublished == true));
       allow list: if false;
       allow create: if isValidId(docId)
         && docId == 'settings'
@@ -623,8 +623,8 @@ service cloud.firestore {
     }
 
     match /site_categories/{catId} {
-      allow get: if isValidId(catId) && (existing().isPublished == true || isAdmin());
-      allow list: if existing().isPublished == true || isBootstrappedAdmin();
+      allow get: if isValidId(catId) && (isAdmin() || (resource != null && existing().isPublished == true));
+      allow list: if isBootstrappedAdmin() || existing().isPublished == true;
       allow create: if isValidId(catId)
         && isAdmin()
         && isValidSiteCategory(incoming())
@@ -648,8 +648,8 @@ service cloud.firestore {
     }
 
     match /site_products/{prodId} {
-      allow get: if isValidId(prodId) && (existing().isPublished == true || isAdmin());
-      allow list: if existing().isPublished == true || isBootstrappedAdmin();
+      allow get: if isValidId(prodId) && (isAdmin() || (resource != null && existing().isPublished == true));
+      allow list: if isBootstrappedAdmin() || existing().isPublished == true;
       allow create: if isValidId(prodId)
         && isAdmin()
         && isValidSiteProduct(incoming())
@@ -684,8 +684,8 @@ service cloud.firestore {
     }
 
     match /site_branches/{branchId} {
-      allow get: if isValidId(branchId) && (existing().isPublished == true || isAdmin());
-      allow list: if existing().isPublished == true || isBootstrappedAdmin();
+      allow get: if isValidId(branchId) && (isAdmin() || (resource != null && existing().isPublished == true));
+      allow list: if isBootstrappedAdmin() || existing().isPublished == true;
       allow create: if isValidId(branchId)
         && isAdmin()
         && isValidSiteBranch(incoming())
@@ -711,8 +711,8 @@ service cloud.firestore {
     }
 
     match /site_catalogue/{itemId} {
-      allow get: if isValidId(itemId) && (existing().isPublished == true || isAdmin());
-      allow list: if existing().isPublished == true || isBootstrappedAdmin();
+      allow get: if isValidId(itemId) && (isAdmin() || (resource != null && existing().isPublished == true));
+      allow list: if isBootstrappedAdmin() || existing().isPublished == true;
       allow create: if isValidId(itemId)
         && isAdmin()
         && isValidSiteCatalogueItem(incoming())
@@ -741,8 +741,8 @@ service cloud.firestore {
     }
 
     match /site_media/{mediaId} {
-      allow get: if isValidId(mediaId) && (existing().isPublished == true || isAdmin());
-      allow list: if existing().isPublished == true || isBootstrappedAdmin();
+      allow get: if isValidId(mediaId) && (isAdmin() || (resource != null && existing().isPublished == true));
+      allow list: if isBootstrappedAdmin() || existing().isPublished == true;
       allow create: if isValidId(mediaId)
         && isAdmin()
         && isValidSiteMedia(incoming(), mediaId)
@@ -868,9 +868,10 @@ service cloud.firestore {
     // Verified Patron Reviews Collection
     match /reviews/{reviewId} {
       allow get: if isValidId(reviewId)
-        && (existing().isPublished == true || (isSignedIn() && (existing().authorId == request.auth.uid || isAdmin())));
-      allow list: if existing().isPublished == true
-        || (isSignedIn() && (existing().authorId == request.auth.uid || isBootstrappedAdmin()));
+        && (isAdmin() || (resource != null && (existing().isPublished == true || (isSignedIn() && existing().authorId == request.auth.uid))));
+      allow list: if isBootstrappedAdmin()
+        || existing().isPublished == true
+        || (isSignedIn() && existing().authorId == request.auth.uid);
       allow create: if isValidId(reviewId)
         && isSignedIn()
         && isValidPatronReview(incoming())
@@ -907,7 +908,7 @@ service cloud.firestore {
         );
       allow delete: if isValidId(reviewId)
         && isSignedIn()
-        && (existing().authorId == request.auth.uid || isAdmin());
+        && (isAdmin() || (resource != null && existing().authorId == request.auth.uid));
     }
 
     // Explicit health probe path (denied cleanly; server responds to probe without offline error)

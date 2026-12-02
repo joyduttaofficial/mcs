@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { CatalogueItem } from '../types/store';
 
 interface ProductVisualProps {
@@ -16,11 +16,17 @@ export function ProductVisual({
 }: ProductVisualProps) {
   const [imgError, setImgError] = useState(false);
 
+  useEffect(() => {
+    setImgError(false);
+  }, [imageUrl]);
+
   if (imageUrl && !imgError) {
     return (
       <img
         src={imageUrl}
         alt={name}
+        loading="lazy"
+        decoding="async"
         referrerPolicy="no-referrer"
         onError={() => setImgError(true)}
         className={className}
@@ -162,11 +168,17 @@ function StudioProductPlate({ artworkKey, name }: { artworkKey: string; name: st
 export function FabricSwatchVisual({ item }: { item: CatalogueItem }) {
   const [imgErr, setImgErr] = useState(false);
 
+  useEffect(() => {
+    setImgErr(false);
+  }, [item.imageUrl]);
+
   if (item.imageUrl && !imgErr) {
     return (
       <img
         src={item.imageUrl}
         alt={item.title}
+        loading="lazy"
+        decoding="async"
         referrerPolicy="no-referrer"
         onError={() => setImgErr(true)}
         className="w-full h-full object-cover"
