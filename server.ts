@@ -7,6 +7,7 @@ import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import {
   addNewsletterSubscriber,
+  claimInitialAdminCredentialIfUnset,
   createBranch,
   createCatalogueItem,
   createCategory,
@@ -68,24 +69,7 @@ function getEnvAdminPassword(): string {
 }
 
 function getEnvAdminUsername(): string {
-  return (process.env.ADMIN_USERNAME || 'superadmin').trim();
-}
-
-// One-time bootstrap login, used only when no permanent admin exists and no
-// ADMIN_PASSWORD env var is configured. The credentials are printed to the
-// server log only — they are never sent over HTTP.
-let oneTimeBootstrap: { username: string; password: string; active: boolean } =
-  hasPermanentAdminCredential() || getEnvAdminPassword()
-    ? { username: '', password: '', active: false }
-    : {
-        username: `superadmin-${crypto.randomBytes(2).toString('hex')}`,
-        password: crypto.randomBytes(8).toString('base64url'),
-        active: true,
-      };
-if (oneTimeBootstrap.active) {
-  console.log(
-    `[admin] No admin configured. One-time login: ${oneTimeBootstrap.username} / ${oneTimeBootstrap.password}`,
-  );
+  return (process.env.ADMIN_USERNAME || 'joydutta398878@gmail.com').trim();
 }
 
 function verifyPasswordHash(password: string, hashHex: string, salt: string): boolean {
@@ -517,22 +501,62 @@ async function startServer() {
     res.status(201).json(result);
   });
 
-  // Admin Auth Endpoints (Super Admin Only — No Sign-Up)
+  // Admin Auth Endpoints (Super Admin Only — No Demo Passwords or Public Sign-Up)
   app.get('/api/admin/auth-status', (req, res) => {
+    const envConfigured = Boolean(getEnvAdminPassword());
     const isPermanent = hasPermanentAdminCredential();
-    if (isPermanent && oneTimeBootstrap.active) {
-      oneTimeBootstrap = { username: '', password: '', active: false };
-    }
-    const stored = getAdminCredential();
     const token = extractBearerToken(req);
     const session = token ? verifySessionToken(token) : null;
     res.json({
       authenticated: Boolean(session),
-      username: session?.username || (isPermanent ? stored?.username || '' : ''),
-      isPermanent,
-      setupRequired: !isPermanent,
-      // Never expose credentials over this public endpoint.
-      oneTimeCredentials: null,
+      username: session?.username || '',
+      isPermanent: envConfigured || isPermanent,
+      setupRequired: !envConfigured && !isPermanent,
+      envConfigured,
+    });
+  });
+
+  app.post('/api/admin/setup-claim', (req, res) => {
+    const envConfigured = Boolean(getEnvAdminPassword());
+    if (envConfigured || hasPermanentAdminCredential()) {
+      res.status(403).json({ error: 'Super Admin credentials are already configured.' });
+      return;
+    }
+
+    const username = String(req.body?.username || '').trim();
+    const password = String(req.body?.password || '');
+    const confirmPassword = String(req.body?.confirmPassword || '');
+
+    if (username.length < 3 || username.length > 64 || !/^[a-zA-Z0-9._@-]+$/.test(username)) {
+      res.status(400).json({
+        error: 'Admin ID must be 3-64 characters using letters, numbers, dots, underscores, @, or hyphens.',
+      });
+      return;
+    }
+
+    if (password.length < 8 || password.length > 128) {
+      res.status(400).json({ error: 'Permanent password must be at least 8 characters.' });
+      return;
+    }
+
+    if (password !== confirmPassword) {
+      res.status(400).json({ error: 'Password and Confirm Password do not match.' });
+      return;
+    }
+
+    const salt = crypto.randomBytes(16).toString('hex');
+    const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+    const claimed = claimInitialAdminCredentialIfUnset(username, hash, salt);
+    if (!claimed) {
+      res.status(403).json({ error: 'Super Admin credentials are already configured.' });
+      return;
+    }
+
+    res.status(201).json({
+      token: signSessionToken(username, false),
+      username,
+      isPermanent: true,
+      envConfigured: false,
     });
   });
 
@@ -540,7 +564,25 @@ async function startServer() {
     const username = String(req.body?.username || '').trim();
     const password = String(req.body?.password || '');
     if (!username || !password) {
-      res.status(400).json({ error: 'Super Admin User ID and Password are required.' });
+      res.status(400).json({ error: 'Super Admin ID and Password are required.' });
+      return;
+    }
+
+    const envPassword = getEnvAdminPassword();
+    if (envPassword) {
+      const envUsername = getEnvAdminUsername();
+      const userOk = verifyTimingSafeText(username.toLowerCase(), envUsername.toLowerCase());
+      const passOk = verifyTimingSafeText(password, envPassword);
+      if (!userOk || !passOk) {
+        res.status(401).json({ error: 'Invalid Super Admin ID or Password.' });
+        return;
+      }
+      res.json({
+        token: signSessionToken(envUsername, false),
+        username: envUsername,
+        isPermanent: true,
+        envConfigured: true,
+      });
       return;
     }
 
@@ -548,44 +590,35 @@ async function startServer() {
     const stored = getAdminCredential();
 
     if (isPermanent && stored) {
-      const userOk = verifyTimingSafeText(username, stored.username);
+      const userOk = verifyTimingSafeText(username.toLowerCase(), stored.username.toLowerCase());
       const passOk = verifyPasswordHash(password, stored.password_hash, stored.salt);
       if (!userOk || !passOk) {
-        res.status(401).json({ error: 'Invalid Super Admin User ID or Password.' });
+        res.status(401).json({ error: 'Invalid Super Admin ID or Password.' });
         return;
       }
       res.json({
         token: signSessionToken(stored.username, false),
         username: stored.username,
         isPermanent: true,
+        envConfigured: false,
       });
       return;
     }
 
-    const matchesOneTime =
-      oneTimeBootstrap.active &&
-      verifyTimingSafeText(username, oneTimeBootstrap.username) &&
-      verifyTimingSafeText(password, oneTimeBootstrap.password);
-
-    const envPassword = getEnvAdminPassword();
-    const matchesEnv =
-      Boolean(envPassword) &&
-      verifyTimingSafeText(username, getEnvAdminUsername()) &&
-      verifyTimingSafeText(password, envPassword);
-
-    if (!matchesOneTime && !matchesEnv) {
-      res.status(401).json({ error: 'Invalid One-Time Super Admin User ID or Password.' });
-      return;
-    }
-
-    res.json({
-      token: signSessionToken(username, true),
-      username,
-      isPermanent: false,
+    res.status(401).json({
+      error: 'No permanent Super Admin credentials configured yet. Complete initial setup first.',
     });
   });
 
   app.put('/api/admin/credentials', requireAdmin, (req, res) => {
+    if (getEnvAdminPassword()) {
+      res.status(400).json({
+        error:
+          'Super Admin credentials are currently managed via server environment variables (ADMIN_USERNAME / ADMIN_PASSWORD). Update them in your hosting environment or Secrets panel.',
+      });
+      return;
+    }
+
     const currentPassword = String(req.body?.currentPassword || '');
     const newUsername = String(req.body?.newUsername || '').trim();
     const newPassword = String(req.body?.newPassword || '');
@@ -593,7 +626,7 @@ async function startServer() {
 
     if (newUsername.length < 3 || newUsername.length > 64 || !/^[a-zA-Z0-9._@-]+$/.test(newUsername)) {
       res.status(400).json({
-        error: 'User ID must be 3-64 characters using letters, numbers, dots, underscores, @, or hyphens.',
+        error: 'Admin ID must be 3-64 characters using letters, numbers, dots, underscores, @, or hyphens.',
       });
       return;
     }
@@ -621,12 +654,11 @@ async function startServer() {
     const hash = crypto.scryptSync(newPassword, salt, 64).toString('hex');
     savePermanentAdminCredential(newUsername, hash, salt);
 
-    oneTimeBootstrap = { username: '', password: '', active: false };
-
     res.json({
       ok: true,
       username: newUsername,
       isPermanent: true,
+      envConfigured: false,
       token: signSessionToken(newUsername, false),
     });
   });
