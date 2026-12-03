@@ -2171,3 +2171,40 @@ export function savePermanentAdminCredential(
        updated_at = excluded.updated_at`
   ).run(username, passwordHash, salt, now, now);
 }
+
+export function claimInitialAdminCredentialIfUnset(
+  username: string,
+  passwordHash: string,
+  salt: string
+): boolean {
+  const now = new Date().toISOString();
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const existing = db
+      .prepare('SELECT is_permanent, username FROM admin_credentials WHERE id = 1')
+      .get() as { is_permanent: number; username: string } | undefined;
+    if (existing && existing.is_permanent === 1 && existing.username.trim().length > 0) {
+      db.exec('ROLLBACK;');
+      return false;
+    }
+    db.prepare(
+      `INSERT INTO admin_credentials (id, username, password_hash, salt, is_permanent, created_at, updated_at)
+       VALUES (1, ?, ?, ?, 1, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         username = excluded.username,
+         password_hash = excluded.password_hash,
+         salt = excluded.salt,
+         is_permanent = 1,
+         updated_at = excluded.updated_at`
+    ).run(username, passwordHash, salt, now, now);
+    db.exec('COMMIT;');
+    return true;
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch {
+      // ignore rollback error
+    }
+    throw err;
+  }
+}

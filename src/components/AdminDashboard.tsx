@@ -93,26 +93,14 @@ interface AdminDashboardProps {
   onStorefrontDataChanged: () => void;
 }
 
-const ADMIN_TOKEN_STORAGE_KEY = 'mcs_admin_session_token';
+let inMemoryAdminToken = '';
 
 function readStoredAdminToken(): string {
-  try {
-    return window.sessionStorage.getItem(ADMIN_TOKEN_STORAGE_KEY) || '';
-  } catch {
-    return '';
-  }
+  return inMemoryAdminToken;
 }
 
 function writeStoredAdminToken(value: string): void {
-  try {
-    if (value) {
-      window.sessionStorage.setItem(ADMIN_TOKEN_STORAGE_KEY, value);
-    } else {
-      window.sessionStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore storage errors
-  }
+  inMemoryAdminToken = value;
 }
 
 const STUDIO_PRESET_IMAGES = [
@@ -145,17 +133,20 @@ export function AdminDashboard({
     authenticated: boolean;
     username: string;
     isPermanent: boolean;
-    oneTimeCredentials: { username: string; password: string } | null;
+    setupRequired: boolean;
+    envConfigured: boolean;
   }>({
     loaded: false,
     authenticated: false,
     username: '',
     isPermanent: false,
-    oneTimeCredentials: null,
+    setupRequired: false,
+    envConfigured: false,
   });
 
   const [usernameInput, setUsernameInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
   const [authError, setAuthError] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
 
@@ -291,9 +282,10 @@ export function AdminDashboard({
           authenticated: Boolean(data.authenticated),
           username: String(data.username || ''),
           isPermanent: Boolean(data.isPermanent),
-          oneTimeCredentials: data.oneTimeCredentials || null,
+          setupRequired: Boolean(data.setupRequired),
+          envConfigured: Boolean(data.envConfigured),
         });
-        if (data.isPermanent && data.username) {
+        if (data.authenticated && data.username) {
           setCredNewUsername((prev) => prev || String(data.username));
         }
       } catch {
@@ -543,28 +535,65 @@ export function AdminDashboard({
   const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
     setAuthError('');
+    const trimmedUser = usernameInput.trim();
+
+    if (authStatus.setupRequired && !authStatus.envConfigured) {
+      if (trimmedUser.length < 3 || !/^[a-zA-Z0-9._@-]+$/.test(trimmedUser)) {
+        setAuthError(
+          'Admin ID must be at least 3 characters (letters, numbers, dot, underscore, @, or hyphen).'
+        );
+        return;
+      }
+      if (passwordInput.length < 8) {
+        setAuthError('Password must be at least 8 characters.');
+        return;
+      }
+      if (passwordInput !== confirmPasswordInput) {
+        setAuthError('Password and Confirm Password do not match.');
+        return;
+      }
+    }
+
     setAuthBusy(true);
     try {
-      const res = await fetch('/api/admin/login', {
+      const endpoint =
+        authStatus.setupRequired && !authStatus.envConfigured
+          ? '/api/admin/setup-claim'
+          : '/api/admin/login';
+      const bodyPayload =
+        authStatus.setupRequired && !authStatus.envConfigured
+          ? {
+              username: trimmedUser,
+              password: passwordInput,
+              confirmPassword: confirmPasswordInput,
+            }
+          : {
+              username: trimmedUser,
+              password: passwordInput,
+            };
+
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          username: usernameInput.trim(),
-          password: passwordInput,
-        }),
+        body: JSON.stringify(bodyPayload),
       });
       const data = await res.json();
       if (!res.ok) {
-        setAuthError(data.error || 'Invalid Super Admin User ID or Password.');
+        setAuthError(data.error || 'Invalid Super Admin ID or Password.');
       } else {
         updateTokenSession(data.token);
-        setAuthStatus((prev) => ({
-          ...prev,
+        const activeUsername = String(data.username || trimmedUser);
+        setAuthStatus({
+          loaded: true,
           authenticated: true,
-          username: String(data.username || usernameInput.trim()),
+          username: activeUsername,
           isPermanent: Boolean(data.isPermanent),
-        }));
+          setupRequired: false,
+          envConfigured: Boolean(data.envConfigured),
+        });
+        setCredNewUsername(activeUsername);
         setPasswordInput('');
+        setConfirmPasswordInput('');
         setUsernameInput('');
       }
     } catch {
@@ -582,7 +611,7 @@ export function AdminDashboard({
     const cleanUser = credNewUsername.trim();
     if (cleanUser.length < 3 || !/^[a-zA-Z0-9._@-]+$/.test(cleanUser)) {
       setCredError(
-        'User ID must be at least 3 characters (letters, numbers, dot, underscore, @, or hyphen).'
+        'Admin ID must be at least 3 characters (letters, numbers, dot, underscore, @, or hyphen).'
       );
       return;
     }
@@ -620,16 +649,15 @@ export function AdminDashboard({
           authenticated: true,
           username: String(data.username || cleanUser),
           isPermanent: true,
-          oneTimeCredentials: null,
+          setupRequired: false,
+          envConfigured: Boolean(data.envConfigured),
         });
         setCredCurrentPassword('');
         setCredNewUsername(String(data.username || cleanUser));
         setCredNewPassword('');
         setCredConfirmPassword('');
-        setCredSuccess(
-          'Permanent Super Admin User ID & Password saved. One-time credentials are now permanently disabled.'
-        );
-        notify('Permanent Super Admin ID & Password configured.');
+        setCredSuccess('Permanent Super Admin ID & Password updated.');
+        notify('Permanent Super Admin ID & Password updated.');
       }
     } catch {
       setCredError('Network error while saving permanent credentials.');
@@ -1337,8 +1365,9 @@ export function AdminDashboard({
     notify('Review removed.');
   };
 
-  // Auth Gate Screen (Super Admin Login Only — No Sign-Up or Extra Login Options)
+  // Auth Gate Screen (Super Admin Only — No Demo Credentials, No Public Sign-Up)
   if (!isAuthenticated) {
+    const isInitialSetup = authStatus.setupRequired && !authStatus.envConfigured;
     return (
       <main className="min-h-[82vh] bg-[#F8F9FA] flex items-center justify-center p-4">
         <div className="bg-white border border-neutral-200 max-w-md w-full p-8 shadow-sm space-y-6">
@@ -1367,54 +1396,14 @@ export function AdminDashboard({
                   Modern Cloth Store
                 </p>
                 <h1 className="font-serif text-2xl font-semibold text-[#1E1E24] mt-1">
-                  Super Admin Login
+                  {isInitialSetup ? 'Set Permanent Super Admin Login' : 'Super Admin Login'}
                 </h1>
                 <p className="text-xs text-[#6C757D] mt-1.5 leading-relaxed">
-                  {authStatus.isPermanent
-                    ? 'Enter your permanent Super Admin User ID and Password.'
-                    : 'Log in once using the one-time Super Admin User ID & Password below, then set your permanent credentials inside Super Admin Settings.'}
+                  {isInitialSetup
+                    ? 'Configure your permanent Super Admin ID and Password once. After saving, only these credentials can unlock Super Admin.'
+                    : 'Sign in with your permanent Super Admin ID and Password.'}
                 </p>
               </div>
-
-              {!authStatus.isPermanent && authStatus.oneTimeCredentials && (
-                <div className="p-4 bg-[#FDF8F8] border border-[#8B1E24]/30 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#8B1E24] flex items-center gap-1.5">
-                      <KeyRound className="w-3.5 h-3.5" />
-                      One-Time Super Admin ID &amp; Password
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setUsernameInput(authStatus.oneTimeCredentials?.username || '');
-                        setPasswordInput(authStatus.oneTimeCredentials?.password || '');
-                        setAuthError('');
-                      }}
-                      className="px-2.5 py-1 bg-[#8B1E24] hover:bg-[#72161B] text-white text-[10px] font-bold uppercase tracking-wider"
-                    >
-                      Auto-Fill
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-1 gap-1.5 text-xs bg-white border border-neutral-200 p-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#6C757D]">One-Time User ID:</span>
-                      <code className="font-mono font-bold text-[#1E1E24] select-all">
-                        {authStatus.oneTimeCredentials.username}
-                      </code>
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#6C757D]">One-Time Password:</span>
-                      <code className="font-mono font-bold text-[#1E1E24] select-all">
-                        {authStatus.oneTimeCredentials.password}
-                      </code>
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-[#6C757D] leading-relaxed">
-                    Once you set your permanent User ID &amp; Password in Settings, these one-time
-                    credentials will disappear and never work again.
-                  </p>
-                </div>
-              )}
 
               <form onSubmit={handleLogin} className="space-y-4">
                 {authError && (
@@ -1425,7 +1414,7 @@ export function AdminDashboard({
 
                 <div>
                   <label className="block text-xs font-semibold uppercase tracking-wider text-[#1E1E24] mb-1">
-                    Super Admin User ID
+                    Super Admin ID
                   </label>
                   <input
                     type="text"
@@ -1433,7 +1422,7 @@ export function AdminDashboard({
                     autoComplete="username"
                     value={usernameInput}
                     onChange={(e) => setUsernameInput(e.target.value)}
-                    placeholder="Enter Super Admin User ID"
+                    placeholder="Enter Super Admin ID"
                     className="w-full px-3.5 py-2.5 border border-neutral-300 text-sm focus:outline-none focus:border-[#8B1E24]"
                   />
                 </div>
@@ -1445,7 +1434,8 @@ export function AdminDashboard({
                   <input
                     type="password"
                     required
-                    autoComplete="current-password"
+                    minLength={isInitialSetup ? 8 : undefined}
+                    autoComplete={isInitialSetup ? 'new-password' : 'current-password'}
                     value={passwordInput}
                     onChange={(e) => setPasswordInput(e.target.value)}
                     placeholder="Enter Super Admin Password"
@@ -1453,12 +1443,36 @@ export function AdminDashboard({
                   />
                 </div>
 
+                {isInitialSetup && (
+                  <div>
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-[#1E1E24] mb-1">
+                      Confirm Password
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      autoComplete="new-password"
+                      value={confirmPasswordInput}
+                      onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                      placeholder="Re-enter Permanent Password"
+                      className="w-full px-3.5 py-2.5 border border-neutral-300 text-sm focus:outline-none focus:border-[#8B1E24]"
+                    />
+                  </div>
+                )}
+
                 <button
                   type="submit"
                   disabled={authBusy}
                   className="w-full py-3 bg-[#8B1E24] hover:bg-[#72161B] text-white text-xs font-bold uppercase tracking-[0.14em] transition-colors disabled:opacity-60"
                 >
-                  {authBusy ? 'Signing In...' : 'Log In to Super Admin'}
+                  {authBusy
+                    ? isInitialSetup
+                      ? 'Saving & Signing In...'
+                      : 'Signing In...'
+                    : isInitialSetup
+                      ? 'Save Permanent ID & Log In'
+                      : 'Log In to Super Admin'}
                 </button>
               </form>
             </div>
@@ -1640,21 +1654,10 @@ export function AdminDashboard({
               </div>
             )}
 
-            {authStatus.isPermanent ? (
-              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-800">
-                <ShieldCheck className="w-3.5 h-3.5" />
-                Super Admin: {authStatus.username}
-              </span>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setActiveTab('cms')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 border border-amber-300 hover:border-[#8B1E24] text-[11px] font-semibold text-amber-900"
-              >
-                <KeyRound className="w-3.5 h-3.5 text-[#8B1E24]" />
-                One-Time Login · Set Permanent ID &amp; Password in Settings
-              </button>
-            )}
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-800">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              Super Admin: {authStatus.username}
+            </span>
           </div>
         </header>
 
@@ -2065,122 +2068,122 @@ export function AdminDashboard({
                           <KeyRound className="w-3.5 h-3.5" /> Super Admin Account Security
                         </p>
                         <h3 className="text-base font-bold text-[#1E1E24] mt-0.5">
-                          {authStatus.isPermanent
-                            ? 'Update Permanent Super Admin User ID & Password'
-                            : 'Set Your Permanent Super Admin User ID & Password'}
+                          {authStatus.envConfigured
+                            ? 'Permanent Super Admin Credentials (Server Environment Active)'
+                            : 'Permanent Super Admin ID & Password'}
                         </h3>
                         <p className="text-xs text-[#6C757D] mt-0.5">
-                          {authStatus.isPermanent
-                            ? `Active Permanent User ID: ${authStatus.username}. One-time login is permanently disabled.`
-                            : 'Save your permanent User ID and Password here. Once saved, the one-time credentials expire forever and only your permanent credentials can log in.'}
+                          {authStatus.envConfigured
+                            ? `Active Super Admin ID: ${authStatus.username}. Managed by server Secrets / environment variables.`
+                            : `Active Permanent Super Admin ID: ${authStatus.username}.`}
                         </p>
                       </div>
-                      <span
-                        className={`px-3 py-1 text-[11px] font-bold uppercase tracking-wider border ${
-                          authStatus.isPermanent
-                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                            : 'bg-amber-50 border-amber-300 text-amber-900'
-                        }`}
-                      >
-                        {authStatus.isPermanent ? 'Permanent ID Active' : 'Setup Required'}
+                      <span className="px-3 py-1 text-[11px] font-bold uppercase tracking-wider border bg-emerald-50 border-emerald-200 text-emerald-800">
+                        {authStatus.envConfigured ? 'Managed via Secrets' : 'Permanent ID Active'}
                       </span>
                     </div>
 
-                    {credError && (
-                      <p className="p-3 bg-rose-50 border border-rose-200 text-xs text-rose-800">
-                        {credError}
+                    {authStatus.envConfigured ? (
+                      <p className="p-3 bg-[#F8F9FA] border border-neutral-200 text-xs text-[#6C757D] leading-relaxed">
+                        Your Super Admin login is enforced directly by server environment variables
+                        (<code>ADMIN_USERNAME</code> and <code>ADMIN_PASSWORD</code>). Update them
+                        in AI Studio Secrets or Hostinger hPanel if you ever need to change them.
                       </p>
-                    )}
-                    {credSuccess && (
-                      <p className="p-3 bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">
-                        {credSuccess}
-                      </p>
-                    )}
+                    ) : (
+                      <>
+                        {credError && (
+                          <p className="p-3 bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                            {credError}
+                          </p>
+                        )}
+                        {credSuccess && (
+                          <p className="p-3 bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">
+                            {credSuccess}
+                          </p>
+                        )}
 
-                    <form
-                      onSubmit={handleSavePermanentCredentials}
-                      className="grid grid-cols-1 md:grid-cols-2 gap-4"
-                    >
-                      {authStatus.isPermanent && (
-                        <div className="md:col-span-2">
-                          <label className="block text-xs font-semibold mb-1">
-                            Current Password
-                          </label>
-                          <input
-                            type="password"
-                            required
-                            autoComplete="current-password"
-                            value={credCurrentPassword}
-                            onChange={(e) => setCredCurrentPassword(e.target.value)}
-                            placeholder="Verify current permanent password"
-                            className="w-full md:max-w-md px-3 py-2 border border-neutral-300 text-sm"
-                          />
-                        </div>
-                      )}
-
-                      <div className="md:col-span-2">
-                        <label className="block text-xs font-semibold mb-1">
-                          Permanent Super Admin User ID
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          minLength={3}
-                          maxLength={64}
-                          autoComplete="username"
-                          value={credNewUsername}
-                          onChange={(e) => setCredNewUsername(e.target.value)}
-                          placeholder="e.g. joydutta or superadmin"
-                          className="w-full md:max-w-md px-3 py-2 border border-neutral-300 text-sm"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-semibold mb-1">
-                          {authStatus.isPermanent ? 'New Permanent Password' : 'Permanent Password'}
-                        </label>
-                        <input
-                          type="password"
-                          required
-                          minLength={8}
-                          autoComplete="new-password"
-                          value={credNewPassword}
-                          onChange={(e) => setCredNewPassword(e.target.value)}
-                          placeholder="Minimum 8 characters"
-                          className="w-full px-3 py-2 border border-neutral-300 text-sm"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-semibold mb-1">
-                          Confirm Permanent Password
-                        </label>
-                        <input
-                          type="password"
-                          required
-                          minLength={8}
-                          autoComplete="new-password"
-                          value={credConfirmPassword}
-                          onChange={(e) => setCredConfirmPassword(e.target.value)}
-                          placeholder="Re-enter permanent password"
-                          className="w-full px-3 py-2 border border-neutral-300 text-sm"
-                        />
-                      </div>
-
-                      <div className="md:col-span-2 pt-1">
-                        <button
-                          type="submit"
-                          disabled={credBusy}
-                          className="px-6 py-2.5 bg-[#1E1E24] hover:bg-[#8B1E24] text-white text-xs font-bold uppercase tracking-[0.14em] transition-colors disabled:opacity-60"
+                        <form
+                          onSubmit={handleSavePermanentCredentials}
+                          className="grid grid-cols-1 md:grid-cols-2 gap-4"
                         >
-                          {credBusy
-                            ? 'Saving Credentials...'
-                            : authStatus.isPermanent
-                              ? 'Update Permanent ID & Password'
-                              : 'Save Permanent ID & Password'}
-                        </button>
-                      </div>
-                    </form>
+                          <div className="md:col-span-2">
+                            <label className="block text-xs font-semibold mb-1">
+                              Current Password
+                            </label>
+                            <input
+                              type="password"
+                              required
+                              autoComplete="current-password"
+                              value={credCurrentPassword}
+                              onChange={(e) => setCredCurrentPassword(e.target.value)}
+                              placeholder="Verify current permanent password"
+                              className="w-full md:max-w-md px-3 py-2 border border-neutral-300 text-sm"
+                            />
+                          </div>
+
+                          <div className="md:col-span-2">
+                            <label className="block text-xs font-semibold mb-1">
+                              Permanent Super Admin ID
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              minLength={3}
+                              maxLength={64}
+                              autoComplete="username"
+                              value={credNewUsername}
+                              onChange={(e) => setCredNewUsername(e.target.value)}
+                              placeholder="Enter permanent Super Admin ID"
+                              className="w-full md:max-w-md px-3 py-2 border border-neutral-300 text-sm"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-semibold mb-1">
+                              New Permanent Password
+                            </label>
+                            <input
+                              type="password"
+                              required
+                              minLength={8}
+                              autoComplete="new-password"
+                              value={credNewPassword}
+                              onChange={(e) => setCredNewPassword(e.target.value)}
+                              placeholder="Minimum 8 characters"
+                              className="w-full px-3 py-2 border border-neutral-300 text-sm"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-semibold mb-1">
+                              Confirm Permanent Password
+                            </label>
+                            <input
+                              type="password"
+                              required
+                              minLength={8}
+                              autoComplete="new-password"
+                              value={credConfirmPassword}
+                              onChange={(e) => setCredConfirmPassword(e.target.value)}
+                              placeholder="Re-enter permanent password"
+                              className="w-full px-3 py-2 border border-neutral-300 text-sm"
+                            />
+                          </div>
+
+                          <div className="md:col-span-2 pt-1">
+                            <button
+                              type="submit"
+                              disabled={credBusy}
+                              className="px-6 py-2.5 bg-[#1E1E24] hover:bg-[#8B1E24] text-white text-xs font-bold uppercase tracking-[0.14em] transition-colors disabled:opacity-60"
+                            >
+                              {credBusy
+                                ? 'Saving Credentials...'
+                                : 'Update Permanent ID & Password'}
+                            </button>
+                          </div>
+                        </form>
+                      </>
+                    )}
                   </div>
 
                   {/* UNIFIED ALL-WEBSITE PHOTOS STUDIO */}
