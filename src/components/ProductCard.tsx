@@ -1,5 +1,6 @@
 import { Eye, Heart, MessageSquare, ShoppingBag } from 'lucide-react';
 import { motion } from 'motion/react';
+import type { MouseEvent } from 'react';
 import type { CategoryItem, Product } from '../types/store';
 import { formatBDT, formatCategoryLabel } from '../utils/format';
 import { ProductVisual } from './ProductVisual';
@@ -30,6 +31,15 @@ export function ProductCard({
   const effectivePrice = product.discountPrice ?? product.price;
   const hasDiscount = product.discountPrice !== null && product.discountPrice < product.price;
   const outOfStock = product.stock <= 0;
+  // Real links so search engines can crawl product pages; plain clicks stay
+  // in-app, while Ctrl/Cmd/Shift/middle-click keep normal browser behaviour.
+  const productHref = `/product/${encodeURIComponent(product.slug)}`;
+  const handleOpen = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (event.defaultPrevented || event.button !== 0) return;
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    onOpenProduct(product);
+  };
 
   return (
     <motion.article
@@ -42,11 +52,12 @@ export function ProductCard({
     >
       {/* Studio Image Area */}
       <div className="relative aspect-[4/3] bg-[#F3F4F6] overflow-hidden">
-        <button
-          type="button"
-          onClick={() => onOpenProduct(product)}
+        <a
+          href={productHref}
+          onClick={handleOpen}
           className="w-full h-full block text-left focus:outline-none"
           aria-label={`View ${product.name}`}
+          tabIndex={-1}
         >
           <ProductVisual
             imageUrl={product.imageUrl}
@@ -54,7 +65,7 @@ export function ProductCard({
             name={product.name}
             className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
           />
-        </button>
+        </a>
 
         {/* Wishlist Heart */}
         <button
@@ -86,15 +97,11 @@ export function ProductCard({
             <span className="truncate">{product.sku}</span>
           </div>
 
-          <button
-            type="button"
-            onClick={() => onOpenProduct(product)}
-            className="text-left block w-full"
-          >
+          <a href={productHref} onClick={handleOpen} className="text-left block w-full">
             <h3 className="text-[16px] font-semibold text-[#1E1E24] group-hover:text-[#8B1E24] transition-colors leading-snug line-clamp-1">
               {product.name}
             </h3>
-          </button>
+          </a>
 
           <p className="text-xs text-[#6C757D] mt-1 line-clamp-1">{product.subtitle}</p>
         </div>
