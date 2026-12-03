@@ -53,6 +53,7 @@ import {
   validatePromoCode,
 } from './server/db.ts';
 import type { OrderStatus, ProductCategory, SiteSettings } from './src/types/store.ts';
+import { getSeoMeta, routeFromPath } from './src/lib/seoMeta.ts';
 
 const ROOT_DIR = import.meta.dirname ?? path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(ROOT_DIR, '.env') });
@@ -1237,69 +1238,62 @@ async function startServer() {
       const settings = getSiteSettings();
       const brand = settings.brandName || 'Modern Cloth Store';
 
-      let title = `${brand} — Fabrics & Family Fashion Since 1983`;
-      let description =
-        "Explore Jashore's trusted fabric & family fashion destination since 1983. Shop unstitched fabrics, sarees, panjabis, suiting & bespoke tailoring.";
+      const route = routeFromPath(cleanPath);
+      let statusCode = route ? 200 : 404;
+      let { title, description } = getSeoMeta(route ?? 'home', brand);
       let extraJsonLd = '';
+      const toLd = (obj: unknown) =>
+        `<script type="application/ld+json">${JSON.stringify(obj).replace(/</g, '\\u003c')}</script>`;
 
-      if (cleanPath.startsWith('/shop')) {
-        title = `Collections | ${brand}`;
-        description =
-          'Browse unstitched fabrics, fine suiting, Egyptian cotton shirting, sarees, panjabis, and tailored menswear at Modern Cloth Store.';
-      } else if (cleanPath.startsWith('/new-arrivals')) {
-        title = `New Arrivals | ${brand}`;
-        description =
-          'Explore the latest festive sarees, seasonal panjabis, and fresh fabric weaves at Modern Cloth Store Jashore.';
-      } else if (cleanPath.startsWith('/catalogue')) {
-        title = `Fabric Archive & Swatch Book | ${brand}`;
-        description =
-          'Compare suiting and shirting fabric weights, fiber compositions, weaves, and per-meter pricing at Modern Cloth Store.';
-      } else if (cleanPath.startsWith('/branches')) {
-        title = `Showrooms & Branches | ${brand}`;
-        description =
-          'Visit Modern Cloth Store showrooms in Jashore for authentic fabrics, ready-to-wear fashion, and bespoke tailoring.';
-      } else if (cleanPath.startsWith('/about')) {
-        title = `Our Legacy Since 1983 | ${brand}`;
-        description =
-          'Discover how Modern Cloth Store grew from a 1983 Jashore roadside stall founded by Mr. Bishanatha Dutta into the region’s premier fabric house.';
-      } else if (cleanPath.startsWith('/contact')) {
-        title = `Contact & Showroom Appointments | ${brand}`;
-        description =
-          'Contact Modern Cloth Store in Jashore for bespoke tailoring appointments, fabric inquiries, and bridal or bulk orders.';
-      } else if (cleanPath.startsWith('/product/')) {
-        const slug = decodeURIComponent(cleanPath.replace('/product/', '').trim());
-        const product =
-          listProducts().find((p) => p.slug === slug || String(p.id) === slug) || null;
-        if (product) {
-          title = `${product.name} | ${brand}`;
-          description =
-            product.description.slice(0, 155) ||
-            `${product.name} — ${product.fabricType} available at ${brand}.`;
+      if (!route) {
+        title = `Page Not Found | ${brand}`;
+      } else if (route === 'product') {
+        const slug = decodeURIComponent(cleanPath.replace(/^\/product\/?/, '').trim());
+        const product = slug
+          ? listProducts().find((p) => p.slug === slug || String(p.id) === slug) || null
+          : null;
+        if (!product) {
+          statusCode = 404;
+          title = `Product Not Found | ${brand}`;
+        } else {
+          ({ title, description } = getSeoMeta('product', brand, product));
           const productImage = product.imageUrl.startsWith('http')
             ? product.imageUrl
             : product.imageUrl.startsWith('/')
               ? `${origin}${product.imageUrl}`
               : `${origin}/src/assets/images/hero_tailored_suit_1795888771973.jpg`;
-          const ldObj = {
-            '@context': 'https://schema.org',
-            '@type': 'Product',
-            name: product.name,
-            sku: product.sku,
-            description: product.description,
-            image: productImage,
-            brand: { '@type': 'Brand', name: brand },
-            offers: {
-              '@type': 'Offer',
-              priceCurrency: 'BDT',
-              price: String(product.discountPrice ?? product.price),
-              availability:
-                product.stock > 0
-                  ? 'https://schema.org/InStock'
-                  : 'https://schema.org/OutOfStock',
-              url: canonicalUrl,
-            },
-          };
-          extraJsonLd = `<script type="application/ld+json">${JSON.stringify(ldObj).replace(/</g, '\\u003c')}</script>`;
+          const category = listCategories().find((c) => c.slug === product.category);
+          extraJsonLd =
+            toLd({
+              '@context': 'https://schema.org',
+              '@type': 'Product',
+              name: product.name,
+              sku: product.sku,
+              description: product.description,
+              image: productImage,
+              material: product.fabricType,
+              ...(category ? { category: category.name } : {}),
+              brand: { '@type': 'Brand', name: brand },
+              offers: {
+                '@type': 'Offer',
+                priceCurrency: 'BDT',
+                price: String(product.discountPrice ?? product.price),
+                itemCondition: 'https://schema.org/NewCondition',
+                availability:
+                  product.stock > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
+                url: canonicalUrl,
+                seller: { '@id': `${origin}/#store` },
+              },
+            }) +
+            toLd({
+              '@context': 'https://schema.org',
+              '@type': 'BreadcrumbList',
+              itemListElement: [
+                { '@type': 'ListItem', position: 1, name: 'Home', item: `${origin}/` },
+                { '@type': 'ListItem', position: 2, name: 'Shop', item: `${origin}/shop` },
+                { '@type': 'ListItem', position: 3, name: product.name, item: canonicalUrl },
+              ],
+            });
         }
       }
 
@@ -1341,9 +1335,15 @@ async function startServer() {
       if (extraJsonLd) {
         html = html.replace('</head>', `  ${extraJsonLd}\n  </head>`);
       }
+      if (statusCode === 404) {
+        html = html.replace(
+          /<meta\s+name="robots"\s+content="[^"]*"\s*\/>/,
+          '<meta name="robots" content="noindex, follow" />'
+        );
+      }
 
       res.setHeader('Cache-Control', 'no-cache');
-      res.type('html').send(html);
+      res.status(statusCode).type('html').send(html);
     });
   };
 

@@ -63,6 +63,7 @@ import type {
   ProductCategory,
   SiteSettings,
 } from './types/store';
+import { getSeoMeta } from './lib/seoMeta';
 
 function parsePathToRoute(pathname: string): AppRoute {
   if (pathname.startsWith('/admin')) return 'admin';
@@ -265,61 +266,7 @@ export default function App() {
   }, [products]);
 
   useEffect(() => {
-    const routeMeta: Record<AppRoute, { title: string; description: string }> = {
-      home: {
-        title: `${settings.brandName} — Fabrics & Family Fashion Since 1983`,
-        description:
-          "Explore Jashore's trusted fabric & family fashion destination since 1983. Shop unstitched fabrics, sarees, panjabis, suiting & bespoke tailoring.",
-      },
-      shop: {
-        title: `Collections | ${settings.brandName}`,
-        description:
-          'Browse unstitched fabrics, fine suiting, Egyptian cotton shirting, sarees, panjabis, and tailored menswear at Modern Cloth Store.',
-      },
-      'new-arrivals': {
-        title: `New Arrivals | ${settings.brandName}`,
-        description:
-          'Explore the latest festive sarees, seasonal panjabis, and fresh fabric weaves at Modern Cloth Store Jashore.',
-      },
-      catalogue: {
-        title: `Fabric Archive & Swatch Book | ${settings.brandName}`,
-        description:
-          'Compare suiting and shirting fabric weights, fiber compositions, weaves, and per-meter pricing at Modern Cloth Store.',
-      },
-      branches: {
-        title: `Showrooms & Branches | ${settings.brandName}`,
-        description:
-          'Visit Modern Cloth Store showrooms in Jashore for authentic fabrics, ready-to-wear fashion, and bespoke tailoring.',
-      },
-      about: {
-        title: `Our Legacy Since 1983 | ${settings.brandName}`,
-        description:
-          'Discover how Modern Cloth Store grew from a 1983 Jashore roadside stall founded by Mr. Bishanatha Dutta into the region’s premier fabric house.',
-      },
-      contact: {
-        title: `Contact & Showroom Appointments | ${settings.brandName}`,
-        description:
-          'Contact Modern Cloth Store in Jashore for bespoke tailoring appointments, fabric inquiries, and bridal or bulk orders.',
-      },
-      product: activeProduct
-        ? {
-            title: `${activeProduct.name} | ${settings.brandName}`,
-            description:
-              activeProduct.description.slice(0, 155) ||
-              `${activeProduct.name} — ${activeProduct.fabricType} available at Modern Cloth Store.`,
-          }
-        : {
-            title: `Fabric Details | ${settings.brandName}`,
-            description:
-              'Explore authentic fabric details, pricing, and bespoke tailoring options at Modern Cloth Store.',
-          },
-      admin: {
-        title: `Storefront Admin | ${settings.brandName}`,
-        description: 'Manage products, categories, branches, and media assets.',
-      },
-    };
-
-    const meta = routeMeta[route] || routeMeta.home;
+    const meta = getSeoMeta(route, settings.brandName, route === 'product' ? activeProduct : null);
     document.title = meta.title;
 
     const setMetaTag = (selector: string, content: string) => {
