@@ -11,7 +11,7 @@ import {
   ShoppingBag,
 } from 'lucide-react';
 import type { CategoryItem, CustomerReview, Product } from '../types/store';
-import { formatBDT, formatCategoryLabel } from '../utils/format';
+import { formatCategoryLabel } from '../utils/format';
 import { ProductCard } from './ProductCard';
 import { ProductVisual } from './ProductVisual';
 import { ReviewsSection } from './ReviewsSection';
@@ -58,8 +58,6 @@ export function ProductDetailPage({
   const [tailoringNote, setTailoringNote] = useState<string>('');
   const [addedNotice, setAddedNotice] = useState(false);
 
-  const effectivePrice = product.discountPrice ?? product.price;
-  const hasDiscount = product.discountPrice !== null && product.discountPrice < product.price;
   const isCustomTailoring = selectedSize.toLowerCase().includes('tailoring');
   const isWishlisted = wishlistIds.includes(product.id);
 
@@ -133,18 +131,6 @@ export function ProductDetailPage({
                   {product.name}
                 </h1>
                 <p className="text-sm text-[#6C757D] mt-2">{product.subtitle}</p>
-
-                <div className="mt-5 flex items-baseline gap-3 tabular-nums">
-                  <span className="text-2xl font-bold text-[#1E1E24]">
-                    {formatBDT(effectivePrice)}
-                  </span>
-                  {hasDiscount && (
-                    <span className="text-base text-[#6C757D] line-through">
-                      {formatBDT(product.price)}
-                    </span>
-                  )}
-                  <span className="text-xs text-[#6C757D]">(Showroom Reference Price)</span>
-                </div>
               </div>
 
               <p className="text-[15px] text-[#6C757D] leading-relaxed">{product.description}</p>

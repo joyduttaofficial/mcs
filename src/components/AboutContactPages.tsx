@@ -1211,7 +1211,6 @@ export function QuickViewModal({
 
   const sizes = product.sizes.length > 0 ? product.sizes : ['M', 'L', 'XL'];
   const activeSize = size && sizes.includes(size) ? size : sizes[0];
-  const effectivePrice = product.discountPrice ?? product.price;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -1244,15 +1243,10 @@ export function QuickViewModal({
               {product.name}
             </h2>
             <p className="text-xs text-[#6C757D] mt-1">{product.subtitle}</p>
-            <div className="mt-4 flex items-baseline gap-2.5 tabular-nums">
-              <span className="text-xl font-bold text-[#1E1E24]">{formatBDT(effectivePrice)}</span>
-              {product.discountPrice && product.discountPrice < product.price && (
-                <span className="text-sm text-[#6C757D] line-through">
-                  {formatBDT(product.price)}
-                </span>
-              )}
-            </div>
-            <p className="text-sm text-[#6C757D] mt-4 leading-relaxed line-clamp-3">
+            <p className="text-xs font-semibold text-[#1E1E24] mt-3">
+              {product.fabricType}
+            </p>
+            <p className="text-sm text-[#6C757D] mt-3 leading-relaxed line-clamp-3">
               {product.description}
             </p>
 
@@ -1528,8 +1522,8 @@ export function WishlistDrawer({
                   >
                     {item.name}
                   </button>
-                  <p className="text-xs font-bold text-[#1E1E24] tabular-nums mt-0.5">
-                    {formatBDT(item.discountPrice ?? item.price)}
+                  <p className="text-xs text-[#6C757D] mt-0.5 truncate">
+                    {item.fabricType}
                   </p>
                   <div className="flex items-center gap-3 mt-2">
                     {showcaseOnlyMode ? (

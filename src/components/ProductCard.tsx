@@ -2,7 +2,7 @@ import { Eye, Heart, MessageSquare, ShoppingBag } from 'lucide-react';
 import { motion } from 'motion/react';
 import type { MouseEvent } from 'react';
 import type { CategoryItem, Product } from '../types/store';
-import { formatBDT, formatCategoryLabel } from '../utils/format';
+import { formatCategoryLabel } from '../utils/format';
 import { ProductVisual } from './ProductVisual';
 
 interface ProductCardProps {
@@ -28,8 +28,6 @@ export function ProductCard({
   onAddToCart,
   onInquireProduct,
 }: ProductCardProps) {
-  const effectivePrice = product.discountPrice ?? product.price;
-  const hasDiscount = product.discountPrice !== null && product.discountPrice < product.price;
   const outOfStock = product.stock <= 0;
   // Real links so search engines can crawl product pages; plain clicks stay
   // in-app, while Ctrl/Cmd/Shift/middle-click keep normal browser behaviour.
@@ -81,9 +79,9 @@ export function ProductCard({
           <Heart className="w-4 h-4" fill={isWishlisted ? '#8B1E24' : 'none'} />
         </button>
 
-        {(hasDiscount || product.isNewArrival) && (
+        {product.isNewArrival && (
           <span className="absolute top-3 left-3 bg-[#1E1E24] text-white text-[10px] font-semibold uppercase tracking-[0.12em] px-2.5 py-1">
-            {hasDiscount ? 'Featured Rate' : 'New'}
+            New
           </span>
         )}
       </div>
@@ -108,17 +106,10 @@ export function ProductCard({
 
         <div className="pt-2 border-t border-neutral-100 space-y-3">
           <div className="flex items-baseline justify-between gap-2">
-            <div className="flex items-baseline gap-2 tabular-nums">
-              <span className="text-[15px] font-bold text-[#1E1E24]">
-                {formatBDT(effectivePrice)}
-              </span>
-              {hasDiscount && (
-                <span className="text-xs text-[#6C757D] line-through">
-                  {formatBDT(product.price)}
-                </span>
-              )}
-            </div>
-            <span className="text-[11px] font-medium text-[#6C757D]">
+            <span className="text-xs font-medium text-[#1E1E24] truncate">
+              {product.fabricType}
+            </span>
+            <span className="text-[11px] font-medium text-[#6C757D] shrink-0">
               {showcaseOnlyMode
                 ? 'In Showroom'
                 : outOfStock

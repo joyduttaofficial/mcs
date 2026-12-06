@@ -82,19 +82,18 @@ export function getSeoMeta(
       };
     case 'product':
       if (product) {
-        const price = product.discountPrice ?? product.price;
         const base = product.description?.trim()
           ? product.description
           : `${product.name} — ${product.fabricType}.`;
         return {
-          title: `${product.name} Price in Bangladesh | ${brand}`,
-          description: clip(`Price ৳${price.toLocaleString('en-US')} in Jashore. ${base}`),
+          title: `${product.name} | ${brand} Jashore`,
+          description: clip(`${product.name} (${product.fabricType}) at Modern Cloth Store, Jashore. ${base}`),
         };
       }
       return {
-        title: `Fabric Details & Price | ${brand}`,
+        title: `Fabric & Product Details | ${brand}`,
         description:
-          'Fabric details, prices and bespoke tailoring options at Modern Cloth Store, Jashore.',
+          'Fabric details, compositions and bespoke tailoring options at Modern Cloth Store, Jashore.',
       };
     case 'admin':
       return {

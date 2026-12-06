@@ -776,8 +776,8 @@ async function startServer() {
         : null;
     const stock = Math.max(0, Math.round(Number(body.stock || 0)));
 
-    if (!name || !sku || price <= 0) {
-      res.status(400).json({ error: 'Product name, SKU, and valid price are required.' });
+    if (!name || !sku) {
+      res.status(400).json({ error: 'Product name and SKU are required.' });
       return;
     }
 
@@ -1306,16 +1306,6 @@ async function startServer() {
               material: product.fabricType,
               ...(category ? { category: category.name } : {}),
               brand: { '@type': 'Brand', name: brand },
-              offers: {
-                '@type': 'Offer',
-                priceCurrency: 'BDT',
-                price: String(product.discountPrice ?? product.price),
-                itemCondition: 'https://schema.org/NewCondition',
-                availability:
-                  product.stock > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
-                url: canonicalUrl,
-                seller: { '@id': `${origin}/#store` },
-              },
             }) +
             toLd({
               '@context': 'https://schema.org',

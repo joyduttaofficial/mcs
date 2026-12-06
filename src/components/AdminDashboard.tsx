@@ -204,7 +204,7 @@ export function AdminDashboard({
   const [prodSubtitle, setProdSubtitle] = useState('');
   const [prodSku, setProdSku] = useState('');
   const [prodCategory, setProdCategory] = useState<ProductCategory>('readymades');
-  const [prodPrice, setProdPrice] = useState('2500');
+  const [prodPrice, setProdPrice] = useState('0');
   const [prodDiscountPrice, setProdDiscountPrice] = useState('');
   const [prodStock, setProdStock] = useState('15');
   const [prodFabric, setProdFabric] = useState('100% Egyptian Cotton');
@@ -975,7 +975,7 @@ export function AdminDashboard({
     setProdSubtitle('');
     setProdSku(`MCS-${Math.floor(1000 + Math.random() * 8999)}`);
     setProdCategory(categories[0]?.slug || 'suiting');
-    setProdPrice('2500');
+    setProdPrice('0');
     setProdDiscountPrice('');
     setProdStock('15');
     setProdFabric('100% Egyptian Cotton');
@@ -2054,7 +2054,6 @@ export function AdminDashboard({
                             <th className="px-4 py-3">Item</th>
                             <th className="px-4 py-3">SKU</th>
                             <th className="px-4 py-3">Category</th>
-                            <th className="px-4 py-3 text-right">Rate</th>
                             <th className="px-4 py-3 text-right">Stock</th>
                             <th className="px-4 py-3">Flags</th>
                             <th className="px-4 py-3 text-right">Actions</th>
@@ -2083,20 +2082,6 @@ export function AdminDashboard({
                               <td className="px-4 py-3 font-mono">{p.sku}</td>
                               <td className="px-4 py-3">
                                 {formatCategoryLabel(p.category, categories)}
-                              </td>
-                              <td className="px-4 py-3 text-right font-mono tabular-nums">
-                                {p.discountPrice ? (
-                                  <>
-                                    <span className="font-bold text-[#8B1E24]">
-                                      {formatBDT(p.discountPrice)}
-                                    </span>
-                                    <span className="block text-[10px] line-through text-[#6C757D]">
-                                      {formatBDT(p.price)}
-                                    </span>
-                                  </>
-                                ) : (
-                                  <span className="font-semibold">{formatBDT(p.price)}</span>
-                                )}
                               </td>
                               <td className="px-4 py-3 text-right font-mono tabular-nums font-semibold">
                                 {p.stock}
@@ -4301,29 +4286,6 @@ export function AdminDashboard({
                       </option>
                     ))}
                   </select>
-                </div>
-                <div>
-                  <label className="block font-semibold mb-1">Reference Price (BDT ৳)</label>
-                  <input
-                    type="number"
-                    required
-                    min={1}
-                    value={prodPrice}
-                    onChange={(e) => setProdPrice(e.target.value)}
-                    className="w-full px-3 py-2 border border-neutral-300 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold mb-1">
-                    Discount Price (BDT ৳, optional)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={prodDiscountPrice}
-                    onChange={(e) => setProdDiscountPrice(e.target.value)}
-                    className="w-full px-3 py-2 border border-neutral-300 text-sm"
-                  />
                 </div>
                 <div>
                   <label className="block font-semibold mb-1">Stock Quantity</label>

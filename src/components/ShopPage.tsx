@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { SlidersHorizontal, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { CategoryItem, Product, ProductCategory } from '../types/store';
-import { formatBDT, formatCategoryLabel } from '../utils/format';
+import { formatCategoryLabel } from '../utils/format';
 import { ProductCard } from './ProductCard';
 
 interface ShopPageProps {
@@ -40,10 +40,9 @@ export function ShopPage({
   onAddToCart,
   onInquireProduct,
 }: ShopPageProps) {
-  const [maxPrice, setMaxPrice] = useState<number>(20000);
   const [selectedFabric, setSelectedFabric] = useState<string>('all');
   const [selectedSize, setSelectedSize] = useState<string>('all');
-  const [sortBy, setSortBy] = useState<'featured' | 'price-asc' | 'price-desc' | 'newest'>(
+  const [sortBy, setSortBy] = useState<'featured' | 'newest'>(
     newArrivalsOnly ? 'newest' : 'featured'
   );
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
@@ -73,8 +72,6 @@ export function ShopPage({
       ) {
         return false;
       }
-      const effectivePrice = p.discountPrice ?? p.price;
-      if (effectivePrice > maxPrice) return false;
       if (q) {
         const hit =
           p.name.toLowerCase().includes(q) ||
@@ -96,11 +93,7 @@ export function ShopPage({
     });
 
     const sorted = [...list];
-    if (sortBy === 'price-asc') {
-      sorted.sort((a, b) => (a.discountPrice ?? a.price) - (b.discountPrice ?? b.price));
-    } else if (sortBy === 'price-desc') {
-      sorted.sort((a, b) => (b.discountPrice ?? b.price) - (a.discountPrice ?? a.price));
-    } else if (sortBy === 'newest') {
+    if (sortBy === 'newest') {
       sorted.sort((a, b) => Number(b.isNewArrival) - Number(a.isNewArrival) || b.id - a.id);
     } else {
       sorted.sort((a, b) => Number(b.isFeatured) - Number(a.isFeatured) || b.id - a.id);
@@ -110,7 +103,6 @@ export function ShopPage({
     products,
     newArrivalsOnly,
     selectedCategory,
-    maxPrice,
     searchQuery,
     selectedFabric,
     selectedSize,
@@ -120,7 +112,6 @@ export function ShopPage({
   const resetFilters = () => {
     onCategoryChange('all');
     onSearchChange('');
-    setMaxPrice(20000);
     setSelectedFabric('all');
     setSelectedSize('all');
   };
@@ -163,32 +154,6 @@ export function ShopPage({
               </span>
             </button>
           ))}
-        </div>
-      </div>
-
-      {/* Price Range */}
-      <div className="pt-5 border-t border-neutral-200">
-        <div className="flex items-center justify-between mb-2">
-          <h3 className="text-xs font-bold uppercase tracking-[0.14em] text-[#1E1E24]">
-            Max Reference Rate
-          </h3>
-          <span className="text-xs font-mono font-semibold text-[#8B1E24] tabular-nums">
-            {formatBDT(maxPrice)}
-          </span>
-        </div>
-        <input
-          type="range"
-          min={500}
-          max={20000}
-          step={250}
-          value={maxPrice}
-          onChange={(e) => setMaxPrice(Number(e.target.value))}
-          aria-label="Maximum price filter"
-          className="w-full accent-[#8B1E24]"
-        />
-        <div className="flex justify-between text-[11px] text-[#6C757D] tabular-nums mt-1">
-          <span>৳500</span>
-          <span>৳20,000</span>
         </div>
       </div>
 
@@ -314,16 +279,12 @@ export function ShopPage({
 
               <select
                 value={sortBy}
-                onChange={(e) =>
-                  setSortBy(e.target.value as 'featured' | 'price-asc' | 'price-desc' | 'newest')
-                }
+                onChange={(e) => setSortBy(e.target.value as 'featured' | 'newest')}
                 aria-label="Sort products"
                 className="ml-auto px-3.5 py-2 border border-neutral-300 text-xs font-medium text-[#1E1E24] bg-white focus:outline-none focus:border-[#8B1E24]"
               >
                 <option value="featured">Sort: Featured</option>
                 <option value="newest">Sort: Newest</option>
-                <option value="price-asc">Rate: Low to High</option>
-                <option value="price-desc">Rate: High to Low</option>
               </select>
             </div>
           </div>
@@ -360,7 +321,7 @@ export function ShopPage({
                   No matching garments or fabrics found
                 </h2>
                 <p className="text-sm text-[#6C757D] mb-5">
-                  Try widening your rate ceiling or clearing active fabric and size filters.
+                  Try clearing active category, fabric, or size filters.
                 </p>
                 <button
                   type="button"
