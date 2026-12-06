@@ -49,6 +49,7 @@ import {
   deleteCloudCategory,
   deleteCloudProduct,
   deleteCloudReview,
+  extractReadableCloudError,
   isJsonResponse,
   loadAllCloudReviewsForAdmin,
   loadCloudStorefront,
@@ -121,6 +122,9 @@ export function AdminDashboard({
     isAdmin: cloudIsAdmin,
     authBusy: cloudAuthBusy,
     authError: cloudAuthError,
+    cloudConnection,
+    cloudCheckingConnection,
+    verifyCloudConnection,
     signInWithGoogle: connectCloudOwner,
     signOutUser: disconnectCloudOwner,
     clearAuthError: clearCloudAuthError,
@@ -484,10 +488,7 @@ export function AdminDashboard({
         }
         return true;
       } catch (err) {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : 'Could not sync all data to Global Cloud Database.';
+        const msg = extractReadableCloudError(err);
         setCloudSyncError(msg);
         if (!silent) notify(msg);
         return false;
@@ -688,26 +689,22 @@ export function AdminDashboard({
           },
           body: JSON.stringify({ dataUrl: compressedDataUrl }),
         });
-        const data = await res.json().catch(() => ({}));
-        if (res.ok && data?.url) {
-          uploadedDataUrlCacheRef.current[String(data.url)] = compressedDataUrl;
-          resolvedUrl = String(data.url);
-        } else if (!cloudIsAdmin) {
-          notify(data?.error || 'Image upload failed.');
-          return;
+        if (isJsonResponse(res)) {
+          const data = await res.json().catch(() => ({}));
+          if (data?.url) {
+            uploadedDataUrlCacheRef.current[String(data.url)] = compressedDataUrl;
+            resolvedUrl = String(data.url);
+          }
         }
       } catch {
-        if (!cloudIsAdmin) {
-          notify('Could not upload image right now.');
-          return;
-        }
+        // Static/serverless hosts fall back cleanly to compressedDataUrl stored directly in Cloud DB
       }
 
       await onUploaded(resolvedUrl);
       notify(
         cloudIsAdmin
           ? 'Photo uploaded & synced to Global Cloud Database!'
-          : 'Photo uploaded locally. Connect Cloud Database above to publish globally.'
+          : 'Photo prepared. Click "Connect Global Cloud Database" above to save globally.'
       );
     } catch {
       notify('Could not process image file.');
@@ -728,8 +725,7 @@ export function AdminDashboard({
         await saveCloudSettings(nextSettings, uploadedDataUrlCacheRef.current);
         await markServerCloudSynced(token);
       } catch (err) {
-        const msg =
-          err instanceof Error ? err.message : 'Cloud database photo sync failed.';
+        const msg = extractReadableCloudError(err);
         setCloudSyncError(msg);
         notify(`Saved locally, but Cloud sync failed: ${msg}`);
         return;
@@ -805,8 +801,10 @@ export function AdminDashboard({
       await loadAdminOverview(token);
       onStorefrontDataChanged();
       notify(`${cat.name} category photo updated live.`);
-    } catch {
-      notify('Could not update category photo.');
+    } catch (err) {
+      const msg = extractReadableCloudError(err);
+      setCloudSyncError(msg);
+      notify(msg || 'Could not update category photo.');
     }
   };
 
@@ -838,8 +836,10 @@ export function AdminDashboard({
       await loadAdminOverview(token);
       onStorefrontDataChanged();
       notify(`${product.name} photo updated live.`);
-    } catch {
-      notify('Could not update product photo.');
+    } catch (err) {
+      const msg = extractReadableCloudError(err);
+      setCloudSyncError(msg);
+      notify(msg || 'Could not update product photo.');
     }
   };
 
@@ -871,8 +871,10 @@ export function AdminDashboard({
       await loadAdminOverview(token);
       onStorefrontDataChanged();
       notify(`${item.title} lookbook photo updated live.`);
-    } catch {
-      notify('Could not update lookbook photo.');
+    } catch (err) {
+      const msg = extractReadableCloudError(err);
+      setCloudSyncError(msg);
+      notify(msg || 'Could not update lookbook photo.');
     }
   };
 
@@ -923,8 +925,10 @@ export function AdminDashboard({
         const err = await res.json();
         notify(err.error || 'Could not save category.');
       }
-    } catch {
-      notify('Could not save category.');
+    } catch (err) {
+      const msg = extractReadableCloudError(err);
+      setCloudSyncError(msg);
+      notify(msg || 'Could not save category.');
     }
   };
 
@@ -957,8 +961,10 @@ export function AdminDashboard({
         onStorefrontDataChanged();
         notify('Category deleted.');
       }
-    } catch {
-      notify('Could not delete category.');
+    } catch (err) {
+      const msg = extractReadableCloudError(err);
+      setCloudSyncError(msg);
+      notify(msg || 'Could not delete category.');
     }
   };
 
@@ -1058,8 +1064,10 @@ export function AdminDashboard({
         const err = await res.json();
         notify(err.error || 'Could not save product.');
       }
-    } catch {
-      notify('Could not save product.');
+    } catch (err) {
+      const msg = extractReadableCloudError(err);
+      setCloudSyncError(msg);
+      notify(msg || 'Could not save product.');
     }
   };
 
@@ -1081,8 +1089,10 @@ export function AdminDashboard({
         onStorefrontDataChanged();
         notify('Product removed.');
       }
-    } catch {
-      notify('Could not remove product.');
+    } catch (err) {
+      const msg = extractReadableCloudError(err);
+      setCloudSyncError(msg);
+      notify(msg || 'Could not remove product.');
     }
   };
 
@@ -1125,8 +1135,10 @@ export function AdminDashboard({
       } else {
         notify('Failed to save settings.');
       }
-    } catch {
-      notify('Failed to save settings.');
+    } catch (err) {
+      const msg = extractReadableCloudError(err);
+      setCloudSyncError(msg);
+      notify(msg || 'Failed to save settings.');
     }
   };
 
@@ -1167,8 +1179,10 @@ export function AdminDashboard({
         onStorefrontDataChanged();
         notify(editingBranch ? 'Branch updated live.' : 'Branch added live.');
       }
-    } catch {
-      notify('Could not save branch.');
+    } catch (err) {
+      const msg = extractReadableCloudError(err);
+      setCloudSyncError(msg);
+      notify(msg || 'Could not save branch.');
     }
   };
 
@@ -1190,8 +1204,10 @@ export function AdminDashboard({
         onStorefrontDataChanged();
         notify('Branch deleted.');
       }
-    } catch {
-      notify('Could not delete branch.');
+    } catch (err) {
+      const msg = extractReadableCloudError(err);
+      setCloudSyncError(msg);
+      notify(msg || 'Could not delete branch.');
     }
   };
 
@@ -1240,8 +1256,10 @@ export function AdminDashboard({
         onStorefrontDataChanged();
         notify(editingCat ? 'Catalogue fabric updated live.' : 'Catalogue fabric added live.');
       }
-    } catch {
-      notify('Could not save catalogue item.');
+    } catch (err) {
+      const msg = extractReadableCloudError(err);
+      setCloudSyncError(msg);
+      notify(msg || 'Could not save catalogue item.');
     }
   };
 
@@ -1263,8 +1281,10 @@ export function AdminDashboard({
         onStorefrontDataChanged();
         notify('Catalogue item deleted.');
       }
-    } catch {
-      notify('Could not delete catalogue item.');
+    } catch (err) {
+      const msg = extractReadableCloudError(err);
+      setCloudSyncError(msg);
+      notify(msg || 'Could not delete catalogue item.');
     }
   };
 
@@ -1664,32 +1684,55 @@ export function AdminDashboard({
         <div className="p-6 lg:p-8 flex-1 space-y-6">
           {/* Global Cloud Firestore Sync Panel (Visible only inside authenticated Super Admin Console) */}
           <div
-            className={`p-4 border flex flex-col md:flex-row md:items-center justify-between gap-4 ${
+            className={`p-4 border flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
               cloudIsAdmin
                 ? 'bg-emerald-50/70 border-emerald-200'
                 : 'bg-amber-50 border-amber-300'
             }`}
           >
-            <div className="space-y-1">
-              <p
-                className={`text-xs font-bold uppercase tracking-wider flex items-center gap-2 ${
-                  cloudIsAdmin ? 'text-emerald-900' : 'text-amber-950'
-                }`}
-              >
-                {cloudIsAdmin ? (
-                  <Cloud className="w-4 h-4 text-emerald-700" />
-                ) : (
-                  <CloudOff className="w-4 h-4 text-[#8B1E24]" />
-                )}
-                <span>
-                  {cloudIsAdmin
-                    ? `Global Cloud Database Connected (${cloudUser?.email})`
-                    : 'Connect Global Cloud Database to Save Photos Across All Browsers & Public URL'}
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <p
+                  className={`text-xs font-bold uppercase tracking-wider flex items-center gap-2 ${
+                    cloudIsAdmin ? 'text-emerald-900' : 'text-amber-950'
+                  }`}
+                >
+                  {cloudIsAdmin ? (
+                    <Cloud className="w-4 h-4 text-emerald-700" />
+                  ) : (
+                    <CloudOff className="w-4 h-4 text-[#8B1E24]" />
+                  )}
+                  <span>
+                    {cloudIsAdmin
+                      ? `Global Cloud Database Connected (${cloudUser?.email})`
+                      : 'Connect Global Cloud Database to Save Photos Across All Browsers & Public URL'}
+                  </span>
+                </p>
+
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider border ${
+                    cloudConnection?.connected
+                      ? 'bg-white border-emerald-300 text-emerald-800'
+                      : cloudConnection === null
+                        ? 'bg-white border-neutral-300 text-[#6C757D]'
+                        : 'bg-rose-50 border-rose-300 text-rose-800'
+                  }`}
+                >
+                  {cloudCheckingConnection
+                    ? 'Checking Cloud DB...'
+                    : cloudConnection?.connected
+                      ? `Cloud Reachable · ${cloudConnection.projectId}`
+                      : cloudConnection === null
+                        ? 'Cloud Status Pending'
+                        : 'Cloud Unreachable'}
                 </span>
-              </p>
+              </div>
+
               <p className="text-xs text-[#6C757D] leading-relaxed">
                 {cloudIsAdmin
-                  ? `Every logo, homepage photo, face photo, category banner, and product image saves permanently to Firestore and serves everywhere.${
+                  ? `Every logo, homepage photo, face photo, category banner, and product image saves permanently to Firestore (${
+                      cloudConnection?.databaseId || 'primary'
+                    }) and serves everywhere.${
                       cloudSyncedAt ? ` Last cloud sync: ${formatShortDate(cloudSyncedAt)}.` : ''
                     }`
                   : 'Right now edits save only on this local server instance. Connect your authorized owner account (joydutta398878@gmail.com) once so uploaded photos and logo show in every browser, incognito window, and public website link.'}
@@ -1700,9 +1743,9 @@ export function AdminDashboard({
                   (joydutta398878@gmail.com).
                 </p>
               )}
-              {(cloudAuthError || cloudSyncError) && (
+              {(cloudAuthError || cloudSyncError || cloudConnection?.error) && (
                 <p className="text-xs text-rose-700 font-medium">
-                  {cloudSyncError || cloudAuthError}
+                  {cloudSyncError || cloudAuthError || cloudConnection?.error}
                 </p>
               )}
             </div>
@@ -1723,6 +1766,36 @@ export function AdminDashboard({
                   </button>
                   <button
                     type="button"
+                    disabled={loadingData}
+                    onClick={() => {
+                      void (async () => {
+                        await loadAdminOverview(token);
+                        onStorefrontDataChanged();
+                        notify('Pulled latest storefront & photos from Cloud Database.');
+                      })();
+                    }}
+                    className="px-3 py-2 bg-white border border-neutral-300 text-xs font-semibold text-[#1E1E24] hover:bg-neutral-50 disabled:opacity-60"
+                  >
+                    Pull Latest
+                  </button>
+                  <button
+                    type="button"
+                    disabled={cloudCheckingConnection}
+                    onClick={() => {
+                      void verifyCloudConnection().then((status) => {
+                        notify(
+                          status.connected
+                            ? `Cloud Database online (${status.projectId}).`
+                            : `Cloud DB check failed: ${status.error || 'Offline'}`
+                        );
+                      });
+                    }}
+                    className="px-3 py-2 bg-white border border-neutral-300 text-xs font-semibold text-[#6C757D] hover:text-[#1E1E24] disabled:opacity-60"
+                  >
+                    Verify DB
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => {
                       autoCloudReconcileRef.current = false;
                       void disconnectCloudOwner();
@@ -1733,49 +1806,57 @@ export function AdminDashboard({
                   </button>
                 </>
               ) : (
-                <button
-                  type="button"
-                  disabled={cloudAuthBusy}
-                  onClick={() => {
-                    clearCloudAuthError();
-                    setCloudSyncError('');
-                    autoCloudReconcileRef.current = false;
-                    void connectCloudOwner();
-                  }}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#8B1E24] hover:bg-[#72161B] text-white text-xs font-bold uppercase tracking-wider transition-colors disabled:opacity-60"
-                >
-                  <Cloud className="w-3.5 h-3.5" />
-                  <span>
-                    {cloudAuthBusy ? 'Connecting...' : 'Connect Global Cloud Database'}
-                  </span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    disabled={cloudAuthBusy}
+                    onClick={() => {
+                      void (async () => {
+                        clearCloudAuthError();
+                        setCloudSyncError('');
+                        autoCloudReconcileRef.current = false;
+                        const connectedUser = await connectCloudOwner();
+                        const status = await verifyCloudConnection();
+                        if (
+                          connectedUser?.emailVerified &&
+                          connectedUser.email?.toLowerCase() === 'joydutta398878@gmail.com'
+                        ) {
+                          await loadAdminOverview(token);
+                          notify(
+                            status.connected
+                              ? 'Connected to Global Cloud Database!'
+                              : 'Owner authenticated; retrying Cloud Database connection.'
+                          );
+                        }
+                      })();
+                    }}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#8B1E24] hover:bg-[#72161B] text-white text-xs font-bold uppercase tracking-wider transition-colors disabled:opacity-60"
+                  >
+                    <Cloud className="w-3.5 h-3.5" />
+                    <span>
+                      {cloudAuthBusy ? 'Connecting...' : 'Connect Global Cloud Database'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={cloudCheckingConnection}
+                    onClick={() => {
+                      void verifyCloudConnection().then((status) => {
+                        notify(
+                          status.connected
+                            ? `Cloud Database online (${status.projectId}).`
+                            : `Cloud DB offline: ${status.error || 'Unreachable'}`
+                        );
+                      });
+                    }}
+                    className="px-3 py-2.5 bg-white border border-amber-300 text-xs font-semibold text-amber-950 hover:bg-amber-100/60 disabled:opacity-60"
+                  >
+                    {cloudCheckingConnection ? 'Checking...' : 'Check Connection'}
+                  </button>
+                </>
               )}
             </div>
           </div>
-
-          {!authStatus.isPermanent && (
-            <div className="bg-amber-50 border border-amber-300 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="space-y-0.5">
-                <p className="text-xs font-bold uppercase tracking-wider text-amber-900 flex items-center gap-1.5">
-                  <AlertTriangle className="w-4 h-4 text-[#8B1E24]" />
-                  Permanent Super Admin Credentials Not Set Yet
-                </p>
-                <p className="text-xs text-amber-800">
-                  You signed in using the one-time Super Admin credentials. Set your permanent
-                  User ID and Password in Settings to lock out one-time access forever.
-                </p>
-              </div>
-              {activeTab !== 'cms' && (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('cms')}
-                  className="px-4 py-2 bg-[#8B1E24] hover:bg-[#72161B] text-white text-xs font-bold uppercase tracking-wider shrink-0"
-                >
-                  Open Settings
-                </button>
-              )}
-            </div>
-          )}
 
           {loadingData && !metrics ? (
             <p className="text-sm text-[#6C757D]">Loading store data...</p>

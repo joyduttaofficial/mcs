@@ -11,7 +11,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { db } from '../firebase';
+import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
   DEFAULT_BRANCHES,
   DEFAULT_CATALOGUE,
@@ -107,6 +107,47 @@ function slugifyLower(input: string, fallback = 'item'): string {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');
   return clean || fallback;
+}
+
+export function extractReadableCloudError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || 'Cloud database error.');
+  let parsedMsg = raw;
+  let pathHint = '';
+
+  if (raw.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as { error?: string; path?: string | null };
+      if (parsed.error) parsedMsg = parsed.error;
+      if (parsed.path) pathHint = parsed.path;
+    } catch {
+      // keep raw message
+    }
+  }
+
+  const lower = parsedMsg.toLowerCase();
+  if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
+    return pathHint
+      ? `Cloud permission denied for ${pathHint}. Please connect using joydutta398878@gmail.com.`
+      : 'Cloud permission denied. Please connect using the authorized owner email (joydutta398878@gmail.com).';
+  }
+  if (lower.includes('client is offline') || lower.includes('unavailable')) {
+    return 'Cloud Database is temporarily unreachable (offline). Check your internet connection and retry.';
+  }
+  if (lower.includes('resource-exhausted') || lower.includes('quota')) {
+    return 'Cloud Database write quota or payload size limit reached. Try syncing again shortly.';
+  }
+  return parsedMsg;
+}
+
+async function runInBatches<T>(
+  items: T[],
+  worker: (item: T) => Promise<void>,
+  batchSize = 4
+): Promise<void> {
+  for (let i = 0; i < items.length; i += batchSize) {
+    const slice = items.slice(i, i + batchSize);
+    await Promise.all(slice.map((item) => worker(item)));
+  }
 }
 
 function safeMediaId(input: string): string {
@@ -225,8 +266,14 @@ async function convertLocalUploadToDataUrl(url: string): Promise<string> {
   if (!url.startsWith('/uploads/')) return url;
   try {
     const res = await fetch(url);
-    if (!res.ok) return url;
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (!res.ok || (contentType && !contentType.startsWith('image/'))) {
+      return url;
+    }
     const blob = await res.blob();
+    if (!blob.type.startsWith('image/')) {
+      return url;
+    }
     const rawDataUrl = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result));
@@ -258,24 +305,29 @@ async function upsertSiteMedia(mediaId: string, rawDataUrl: string): Promise<str
   }
 
   const mimeType = match[1];
+  const path = `site_media/${id}`;
   const ref = doc(db, 'site_media', id);
-  const existing = await getDoc(ref);
-  if (existing.exists()) {
-    await updateDoc(ref, {
-      dataUrl,
-      mimeType,
-      isPublished: true,
-      updatedAt: serverTimestamp(),
-    });
-  } else {
-    await setDoc(ref, {
-      id,
-      dataUrl,
-      mimeType,
-      isPublished: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      await updateDoc(ref, {
+        dataUrl,
+        mimeType,
+        isPublished: true,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id,
+        dataUrl,
+        mimeType,
+        isPublished: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
   return `${MEDIA_POINTER_PREFIX}${id}`;
 }
@@ -585,20 +637,34 @@ export async function ensureCloudCatalogSeeded(snapshot?: {
   branches?: Branch[];
   catalogue?: CatalogueItem[];
 }): Promise<void> {
+  const settingsPath = 'storefront/settings';
   const settingsRef = doc(db, 'storefront', 'settings');
-  const settingsSnap = await getDoc(settingsRef);
-  if (!settingsSnap.exists()) {
-    const payload = await prepareSettingsForCloud(DEFAULT_STOREFRONT_SETTINGS);
-    await setDoc(settingsRef, payload);
+  try {
+    const settingsSnap = await getDoc(settingsRef);
+    if (!settingsSnap.exists()) {
+      const payload = await prepareSettingsForCloud(DEFAULT_STOREFRONT_SETTINGS);
+      await setDoc(settingsRef, payload);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, settingsPath);
   }
 
-  const catSnap = await getDocs(collection(db, 'site_categories'));
-  if (catSnap.empty) {
+  let catEmpty = false;
+  try {
+    const catSnap = await getDocs(
+      query(collection(db, 'site_categories'), where('isPublished', '==', true))
+    );
+    catEmpty = catSnap.empty;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'site_categories');
+  }
+  if (catEmpty) {
     const sourceCats = snapshot?.categories?.length ? snapshot.categories : DEFAULT_CATEGORIES;
-    await Promise.all(
-      sourceCats.map(async (c) => {
+    await runInBatches(sourceCats, async (c) => {
+      const path = `site_categories/cat_${c.id}`;
+      try {
         const imageUrl = await externalizeImageUrl(`cat_${c.id}`, c.imageUrl || '');
-        return setDoc(doc(db, 'site_categories', `cat_${c.id}`), {
+        await setDoc(doc(db, 'site_categories', `cat_${c.id}`), {
           id: c.id,
           name: clampString(c.name, 120),
           slug: slugifyLower(c.slug, `cat-${c.id}`),
@@ -609,17 +675,28 @@ export async function ensureCloudCatalogSeeded(snapshot?: {
           isPublished: true,
           updatedAt: serverTimestamp(),
         });
-      })
-    );
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, path);
+      }
+    });
   }
 
-  const prodSnap = await getDocs(collection(db, 'site_products'));
-  if (prodSnap.empty) {
+  let prodEmpty = false;
+  try {
+    const prodSnap = await getDocs(
+      query(collection(db, 'site_products'), where('isPublished', '==', true))
+    );
+    prodEmpty = prodSnap.empty;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'site_products');
+  }
+  if (prodEmpty) {
     const sourceProds = snapshot?.products?.length ? snapshot.products : DEFAULT_PRODUCTS;
-    await Promise.all(
-      sourceProds.map(async (p) => {
+    await runInBatches(sourceProds, async (p) => {
+      const path = `site_products/prod_${p.id}`;
+      try {
         const imageUrl = await externalizeImageUrl(`prod_${p.id}`, p.imageUrl || '');
-        return setDoc(doc(db, 'site_products', `prod_${p.id}`), {
+        await setDoc(doc(db, 'site_products', `prod_${p.id}`), {
           id: p.id,
           name: clampString(p.name, 160),
           subtitle: clampString(p.subtitle, 240),
@@ -640,16 +717,27 @@ export async function ensureCloudCatalogSeeded(snapshot?: {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-      })
-    );
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, path);
+      }
+    });
   }
 
-  const branchSnap = await getDocs(collection(db, 'site_branches'));
-  if (branchSnap.empty) {
+  let branchEmpty = false;
+  try {
+    const branchSnap = await getDocs(
+      query(collection(db, 'site_branches'), where('isPublished', '==', true))
+    );
+    branchEmpty = branchSnap.empty;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'site_branches');
+  }
+  if (branchEmpty) {
     const sourceBranches = snapshot?.branches?.length ? snapshot.branches : DEFAULT_BRANCHES;
-    await Promise.all(
-      sourceBranches.map((b) =>
-        setDoc(doc(db, 'site_branches', `branch_${b.id}`), {
+    await runInBatches(sourceBranches, async (b) => {
+      const path = `site_branches/branch_${b.id}`;
+      try {
+        await setDoc(doc(db, 'site_branches', `branch_${b.id}`), {
           id: b.id,
           name: clampString(b.name, 160),
           city: clampString(b.city, 80),
@@ -661,18 +749,29 @@ export async function ensureCloudCatalogSeeded(snapshot?: {
           isFlagship: Boolean(b.isFlagship),
           isPublished: true,
           updatedAt: serverTimestamp(),
-        })
-      )
-    );
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, path);
+      }
+    });
   }
 
-  const catlogSnap = await getDocs(collection(db, 'site_catalogue'));
-  if (catlogSnap.empty) {
+  let catlogEmpty = false;
+  try {
+    const catlogSnap = await getDocs(
+      query(collection(db, 'site_catalogue'), where('isPublished', '==', true))
+    );
+    catlogEmpty = catlogSnap.empty;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'site_catalogue');
+  }
+  if (catlogEmpty) {
     const sourceCatlog = snapshot?.catalogue?.length ? snapshot.catalogue : DEFAULT_CATALOGUE;
-    await Promise.all(
-      sourceCatlog.map(async (c) => {
+    await runInBatches(sourceCatlog, async (c) => {
+      const path = `site_catalogue/catlog_${c.id}`;
+      try {
         const imageUrl = await externalizeImageUrl(`catlog_${c.id}`, c.imageUrl || '');
-        return setDoc(doc(db, 'site_catalogue', `catlog_${c.id}`), {
+        await setDoc(doc(db, 'site_catalogue', `catlog_${c.id}`), {
           id: c.id,
           title: clampString(c.title, 160),
           code: clampString(c.code, 60),
@@ -688,8 +787,10 @@ export async function ensureCloudCatalogSeeded(snapshot?: {
           isPublished: true,
           updatedAt: serverTimestamp(),
         });
-      })
-    );
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, path);
+      }
+    });
   }
 }
 
@@ -702,27 +803,46 @@ export async function publishEntireStorefrontToCloud(data: {
   mediaOverrideMap?: Record<string, string>;
 }): Promise<void> {
   await saveCloudSettings(data.settings, data.mediaOverrideMap);
-  await Promise.all([
-    ...data.categories.map((c) => saveCloudCategory(c, data.categories, false, data.mediaOverrideMap)),
-    ...data.products.map((p) => saveCloudProduct(p, data.products, false, data.mediaOverrideMap)),
-    ...data.branches.map((b) => saveCloudBranch(b, data.branches, false)),
-    ...data.catalogue.map((c) => saveCloudCatalogueItem(c, data.catalogue, false, data.mediaOverrideMap)),
-  ]);
+  await runInBatches(
+    data.categories,
+    (c) => saveCloudCategory(c, data.categories, false, data.mediaOverrideMap),
+    4
+  );
+  await runInBatches(
+    data.products,
+    (p) => saveCloudProduct(p, data.products, false, data.mediaOverrideMap),
+    4
+  );
+  await runInBatches(
+    data.branches,
+    (b) => saveCloudBranch(b, data.branches, false),
+    4
+  );
+  await runInBatches(
+    data.catalogue,
+    (c) => saveCloudCatalogueItem(c, data.catalogue, false, data.mediaOverrideMap),
+    4
+  );
 }
 
 export async function saveCloudSettings(
   settings: SiteSettings,
   mediaOverrideMap?: Record<string, string>
 ): Promise<void> {
+  const path = 'storefront/settings';
   const ref = doc(db, 'storefront', 'settings');
-  const [existing, payload] = await Promise.all([
-    getDoc(ref),
-    prepareSettingsForCloud(settings, mediaOverrideMap),
-  ]);
-  if (existing.exists()) {
-    await updateDoc(ref, payload);
-  } else {
-    await setDoc(ref, payload);
+  try {
+    const [existing, payload] = await Promise.all([
+      getDoc(ref),
+      prepareSettingsForCloud(settings, mediaOverrideMap),
+    ]);
+    if (existing.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, payload);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
@@ -736,31 +856,41 @@ export async function saveCloudCategory(
     await ensureCloudCatalogSeeded({ categories: existingList });
   }
   const id = input.id || Math.max(0, ...existingList.map((c) => c.id)) + 1;
+  const path = `site_categories/cat_${id}`;
   const ref = doc(db, 'site_categories', `cat_${id}`);
-  const [snap, storedImageUrl] = await Promise.all([
-    getDoc(ref),
-    externalizeImageUrl(`cat_${id}`, input.imageUrl || '', mediaOverrideMap),
-  ]);
-  const fields = {
-    name: clampString(input.name || 'Category', 120) || 'Category',
-    slug: slugifyLower(input.slug || input.name || '', `cat-${id}`),
-    subtitle: clampString(input.subtitle || '', 240),
-    description: clampString(input.description || '', 1000),
-    imageUrl: clampString(storedImageUrl, 250000),
-    displayOrder: Math.round(Number(input.displayOrder || 0)),
-    isPublished: true,
-    updatedAt: serverTimestamp(),
-  };
-  if (snap.exists()) {
-    await updateDoc(ref, fields);
-  } else {
-    await setDoc(ref, { id, ...fields });
+  try {
+    const [snap, storedImageUrl] = await Promise.all([
+      getDoc(ref),
+      externalizeImageUrl(`cat_${id}`, input.imageUrl || '', mediaOverrideMap),
+    ]);
+    const fields = {
+      name: clampString(input.name || 'Category', 120) || 'Category',
+      slug: slugifyLower(input.slug || input.name || '', `cat-${id}`),
+      subtitle: clampString(input.subtitle || '', 240),
+      description: clampString(input.description || '', 1000),
+      imageUrl: clampString(storedImageUrl, 250000),
+      displayOrder: Math.round(Number(input.displayOrder || 0)),
+      isPublished: true,
+      updatedAt: serverTimestamp(),
+    };
+    if (snap.exists()) {
+      await updateDoc(ref, fields);
+    } else {
+      await setDoc(ref, { id, ...fields });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
 export async function deleteCloudCategory(id: number): Promise<void> {
   await ensureCloudCatalogSeeded();
-  await deleteDoc(doc(db, 'site_categories', `cat_${id}`));
+  const path = `site_categories/cat_${id}`;
+  try {
+    await deleteDoc(doc(db, 'site_categories', `cat_${id}`));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
 }
 
 export async function saveCloudProduct(
@@ -773,47 +903,57 @@ export async function saveCloudProduct(
     await ensureCloudCatalogSeeded({ products: existingList });
   }
   const id = input.id || Math.max(0, ...existingList.map((p) => p.id)) + 1;
+  const path = `site_products/prod_${id}`;
   const ref = doc(db, 'site_products', `prod_${id}`);
-  const [snap, storedImageUrl] = await Promise.all([
-    getDoc(ref),
-    externalizeImageUrl(`prod_${id}`, input.imageUrl || '', mediaOverrideMap),
-  ]);
-  const fields = {
-    name: clampString(input.name || 'Product', 160) || 'Product',
-    subtitle: clampString(input.subtitle || '', 240),
-    slug: slugifyLower(input.slug || input.name || '', `product-${id}`),
-    sku: clampString(input.sku || `MCS-${id}`, 60) || `MCS-${id}`,
-    category: clampString(input.category || 'suiting', 80) || 'suiting',
-    price: Math.max(0, Number(input.price || 0)),
-    discountPrice:
-      input.discountPrice === null || input.discountPrice === undefined || input.discountPrice === 0
-        ? null
-        : Math.max(0, Number(input.discountPrice)),
-    stock: Math.max(0, Math.round(Number(input.stock ?? 0))),
-    fabricType: clampString(input.fabricType || '100% Cotton', 160),
-    sizes: (input.sizes || ['Standard']).slice(0, 20),
-    description: clampString(input.description || '', 2000),
-    imageUrl: clampString(storedImageUrl, 250000),
-    artworkKey: clampString(input.artworkKey || '', 80),
-    isFeatured: Boolean(input.isFeatured),
-    isNewArrival: Boolean(input.isNewArrival),
-    isPublished: true,
-    updatedAt: serverTimestamp(),
-  };
-  if (snap.exists()) {
-    await updateDoc(ref, fields);
-  } else {
-    await setDoc(ref, {
-      id,
-      ...fields,
-      createdAt: serverTimestamp(),
-    });
+  try {
+    const [snap, storedImageUrl] = await Promise.all([
+      getDoc(ref),
+      externalizeImageUrl(`prod_${id}`, input.imageUrl || '', mediaOverrideMap),
+    ]);
+    const fields = {
+      name: clampString(input.name || 'Product', 160) || 'Product',
+      subtitle: clampString(input.subtitle || '', 240),
+      slug: slugifyLower(input.slug || input.name || '', `product-${id}`),
+      sku: clampString(input.sku || `MCS-${id}`, 60) || `MCS-${id}`,
+      category: clampString(input.category || 'suiting', 80) || 'suiting',
+      price: Math.max(0, Number(input.price || 0)),
+      discountPrice:
+        input.discountPrice === null || input.discountPrice === undefined || input.discountPrice === 0
+          ? null
+          : Math.max(0, Number(input.discountPrice)),
+      stock: Math.max(0, Math.round(Number(input.stock ?? 0))),
+      fabricType: clampString(input.fabricType || '100% Cotton', 160),
+      sizes: (input.sizes || ['Standard']).slice(0, 20),
+      description: clampString(input.description || '', 2000),
+      imageUrl: clampString(storedImageUrl, 250000),
+      artworkKey: clampString(input.artworkKey || '', 80),
+      isFeatured: Boolean(input.isFeatured),
+      isNewArrival: Boolean(input.isNewArrival),
+      isPublished: true,
+      updatedAt: serverTimestamp(),
+    };
+    if (snap.exists()) {
+      await updateDoc(ref, fields);
+    } else {
+      await setDoc(ref, {
+        id,
+        ...fields,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
 export async function deleteCloudProduct(id: number): Promise<void> {
   await ensureCloudCatalogSeeded();
-  await deleteDoc(doc(db, 'site_products', `prod_${id}`));
+  const path = `site_products/prod_${id}`;
+  try {
+    await deleteDoc(doc(db, 'site_products', `prod_${id}`));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
 }
 
 export async function saveCloudBranch(
@@ -825,30 +965,40 @@ export async function saveCloudBranch(
     await ensureCloudCatalogSeeded({ branches: existingList });
   }
   const id = input.id || Math.max(0, ...existingList.map((b) => b.id)) + 1;
+  const path = `site_branches/branch_${id}`;
   const ref = doc(db, 'site_branches', `branch_${id}`);
-  const snap = await getDoc(ref);
-  const fields = {
-    name: clampString(input.name || 'Showroom Branch', 160) || 'Showroom Branch',
-    city: clampString(input.city || 'Jashore', 80) || 'Jashore',
-    address: clampString(input.address || '', 300) || 'Jashore',
-    phone: clampString(input.phone || '', 60) || '+880 1753-503305',
-    hours: clampString(input.hours || '', 160),
-    mapsUrl: clampString(input.mapsUrl || '', 500),
-    hasTailoring: Boolean(input.hasTailoring),
-    isFlagship: Boolean(input.isFlagship),
-    isPublished: true,
-    updatedAt: serverTimestamp(),
-  };
-  if (snap.exists()) {
-    await updateDoc(ref, fields);
-  } else {
-    await setDoc(ref, { id, ...fields });
+  try {
+    const snap = await getDoc(ref);
+    const fields = {
+      name: clampString(input.name || 'Showroom Branch', 160) || 'Showroom Branch',
+      city: clampString(input.city || 'Jashore', 80) || 'Jashore',
+      address: clampString(input.address || '', 300) || 'Jashore',
+      phone: clampString(input.phone || '', 60) || '+880 1753-503305',
+      hours: clampString(input.hours || '', 160),
+      mapsUrl: clampString(input.mapsUrl || '', 500),
+      hasTailoring: Boolean(input.hasTailoring),
+      isFlagship: Boolean(input.isFlagship),
+      isPublished: true,
+      updatedAt: serverTimestamp(),
+    };
+    if (snap.exists()) {
+      await updateDoc(ref, fields);
+    } else {
+      await setDoc(ref, { id, ...fields });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
 export async function deleteCloudBranch(id: number): Promise<void> {
   await ensureCloudCatalogSeeded();
-  await deleteDoc(doc(db, 'site_branches', `branch_${id}`));
+  const path = `site_branches/branch_${id}`;
+  try {
+    await deleteDoc(doc(db, 'site_branches', `branch_${id}`));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
 }
 
 export async function saveCloudCatalogueItem(
@@ -861,36 +1011,46 @@ export async function saveCloudCatalogueItem(
     await ensureCloudCatalogSeeded({ catalogue: existingList });
   }
   const id = input.id || Math.max(0, ...existingList.map((c) => c.id)) + 1;
+  const path = `site_catalogue/catlog_${id}`;
   const ref = doc(db, 'site_catalogue', `catlog_${id}`);
-  const [snap, storedImageUrl] = await Promise.all([
-    getDoc(ref),
-    externalizeImageUrl(`catlog_${id}`, input.imageUrl || '', mediaOverrideMap),
-  ]);
-  const fields = {
-    title: clampString(input.title || 'Fabric Swatch', 160) || 'Fabric Swatch',
-    code: clampString(input.code || `CAT-${id}`, 60) || `CAT-${id}`,
-    category: input.category === 'shirting' ? 'shirting' : 'suiting',
-    season: clampString(input.season || 'All-Season', 120),
-    composition: clampString(input.composition || '', 200),
-    weightGsm: clampString(input.weightGsm || '', 60),
-    colorHex: clampString(input.colorHex || '#243142', 30),
-    patternType: input.patternType || 'twill',
-    pricePerMeter: Math.max(0, Number(input.pricePerMeter || 0)),
-    description: clampString(input.description || '', 1500),
-    imageUrl: clampString(storedImageUrl, 250000),
-    isPublished: true,
-    updatedAt: serverTimestamp(),
-  };
-  if (snap.exists()) {
-    await updateDoc(ref, fields);
-  } else {
-    await setDoc(ref, { id, ...fields });
+  try {
+    const [snap, storedImageUrl] = await Promise.all([
+      getDoc(ref),
+      externalizeImageUrl(`catlog_${id}`, input.imageUrl || '', mediaOverrideMap),
+    ]);
+    const fields = {
+      title: clampString(input.title || 'Fabric Swatch', 160) || 'Fabric Swatch',
+      code: clampString(input.code || `CAT-${id}`, 60) || `CAT-${id}`,
+      category: input.category === 'shirting' ? 'shirting' : 'suiting',
+      season: clampString(input.season || 'All-Season', 120),
+      composition: clampString(input.composition || '', 200),
+      weightGsm: clampString(input.weightGsm || '', 60),
+      colorHex: clampString(input.colorHex || '#243142', 30),
+      patternType: input.patternType || 'twill',
+      pricePerMeter: Math.max(0, Number(input.pricePerMeter || 0)),
+      description: clampString(input.description || '', 1500),
+      imageUrl: clampString(storedImageUrl, 250000),
+      isPublished: true,
+      updatedAt: serverTimestamp(),
+    };
+    if (snap.exists()) {
+      await updateDoc(ref, fields);
+    } else {
+      await setDoc(ref, { id, ...fields });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
 export async function deleteCloudCatalogueItem(id: number): Promise<void> {
   await ensureCloudCatalogSeeded();
-  await deleteDoc(doc(db, 'site_catalogue', `catlog_${id}`));
+  const path = `site_catalogue/catlog_${id}`;
+  try {
+    await deleteDoc(doc(db, 'site_catalogue', `catlog_${id}`));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
 }
 
 export async function submitCloudReview(params: {
@@ -904,6 +1064,7 @@ export async function submitCloudReview(params: {
   comment: string;
 }): Promise<CloudCustomerReview> {
   const reviewDocId = `rev_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const path = `reviews/${reviewDocId}`;
   const payload: Record<string, unknown> = {
     authorId: params.authorId,
     customerName: clampString(params.customerName, BLUEPRINT_LIMITS.review.customerNameMax),
@@ -924,7 +1085,11 @@ export async function submitCloudReview(params: {
   if (params.productId && Number.isInteger(params.productId) && params.productId >= 0) {
     payload.productId = params.productId;
   }
-  await setDoc(doc(db, 'reviews', reviewDocId), payload);
+  try {
+    await setDoc(doc(db, 'reviews', reviewDocId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
 
   return {
     id: Date.now(),
@@ -984,12 +1149,22 @@ export async function moderateCloudReview(
   firestoreDocId: string,
   isPublished: boolean
 ): Promise<void> {
-  await updateDoc(doc(db, 'reviews', firestoreDocId), {
-    isPublished: Boolean(isPublished),
-    updatedAt: serverTimestamp(),
-  });
+  const path = `reviews/${firestoreDocId}`;
+  try {
+    await updateDoc(doc(db, 'reviews', firestoreDocId), {
+      isPublished: Boolean(isPublished),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
 }
 
 export async function deleteCloudReview(firestoreDocId: string): Promise<void> {
-  await deleteDoc(doc(db, 'reviews', firestoreDocId));
+  const path = `reviews/${firestoreDocId}`;
+  try {
+    await deleteDoc(doc(db, 'reviews', firestoreDocId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
 }

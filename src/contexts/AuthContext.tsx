@@ -28,7 +28,15 @@ import {
   type DocumentReference,
   type DocumentSnapshot,
 } from 'firebase/firestore';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
+import {
+  auth,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  OperationType,
+  verifyCloudDatabaseConnection,
+  type CloudConnectionStatus,
+} from '../firebase';
 import type { Product } from '../types/store';
 import {
   BLUEPRINT_LIMITS,
@@ -69,6 +77,9 @@ interface AuthContextValue {
   privateContact: PatronPrivateContact | null;
   cloudWishlistIds: number[];
   cloudInquiries: CloudInquiryItem[];
+  cloudConnection: CloudConnectionStatus | null;
+  cloudCheckingConnection: boolean;
+  verifyCloudConnection: () => Promise<CloudConnectionStatus>;
   clearAuthError: () => void;
   signInWithGoogle: () => Promise<User | null>;
   signOutUser: () => Promise<void>;
@@ -87,6 +98,26 @@ interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+
+function formatFirebaseAuthError(err: unknown): string {
+  const code =
+    err && typeof err === 'object' && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  const msg = err instanceof Error ? err.message : 'Unable to sign in with Google.';
+  const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+
+  if (code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
+    return `Domain "${host}" is not authorized in Firebase Authentication. Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains, then click Connect again.`;
+  }
+  if (code === 'auth/popup-blocked' || msg.includes('auth/popup-blocked')) {
+    return 'Google sign-in pop-up was blocked by your browser. Allow pop-ups for this site and click Connect again.';
+  }
+  if (code === 'auth/network-request-failed' || msg.includes('auth/network-request-failed')) {
+    return 'Network error while connecting to Google Auth. Check your connection and try again.';
+  }
+  return msg;
+}
 
 const BOOTSTRAPPED_ADMIN_EMAIL = 'joydutta398878@gmail.com';
 
@@ -115,7 +146,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [cloudWishlistIds, setCloudWishlistIds] = useState<number[]>([]);
   const [cloudInquiries, setCloudInquiries] = useState<CloudInquiryItem[]>([]);
   const [userDocReady, setUserDocReady] = useState(false);
+  const [cloudConnection, setCloudConnection] = useState<CloudConnectionStatus | null>(null);
+  const [cloudCheckingConnection, setCloudCheckingConnection] = useState(false);
   const inFlightEnsureRef = useRef<Map<string, Promise<void>>>(new Map());
+
+  const verifyCloudConnection = useCallback(async (): Promise<CloudConnectionStatus> => {
+    setCloudCheckingConnection(true);
+    try {
+      const status = await verifyCloudDatabaseConnection();
+      setCloudConnection(status);
+      return status;
+    } finally {
+      setCloudCheckingConnection(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void verifyCloudConnection();
+  }, [verifyCloudConnection]);
 
   const ensurePatronDocuments = useCallback(async (firebaseUser: User) => {
     if (!firebaseUser.emailVerified || !isValidDocumentId(firebaseUser.uid)) {
@@ -128,12 +176,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     const task = (async () => {
-      // Ensure Firebase Auth ID token is ready before issuing Firestore reads/writes
-      await firebaseUser.getIdToken();
-
       const isBootstrappedOwner =
         firebaseUser.emailVerified &&
         firebaseUser.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
+
+      // Force fresh Auth ID token for owner sessions so Firestore rules recognize claims immediately
+      await firebaseUser.getIdToken(isBootstrappedOwner);
 
       if (isBootstrappedOwner) {
         setIsAdmin(true);
@@ -354,11 +402,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const credential = await signInWithPopup(auth, googleProvider);
       await ensurePatronDocuments(credential.user);
+      void verifyCloudConnection();
       return credential.user;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to sign in with Google.';
-      if (!msg.includes('popup-closed-by-user')) {
-        setAuthError(msg);
+      const code =
+        err && typeof err === 'object' && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      const rawMsg = err instanceof Error ? err.message : '';
+      if (
+        code !== 'auth/popup-closed-by-user' &&
+        code !== 'auth/cancelled-popup-request' &&
+        !rawMsg.includes('popup-closed-by-user')
+      ) {
+        setAuthError(formatFirebaseAuthError(err));
       }
       return null;
     } finally {
@@ -516,6 +573,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         privateContact,
         cloudWishlistIds,
         cloudInquiries,
+        cloudConnection,
+        cloudCheckingConnection,
+        verifyCloudConnection,
         clearAuthError: () => setAuthError(''),
         signInWithGoogle,
         signOutUser,

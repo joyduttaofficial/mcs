@@ -57,7 +57,7 @@ const TRUST_STRIP = [
     icon: ShieldCheck,
   },
   {
-    stat: '10,000+ Designs',
+    stat: '50,000+ Designs',
     detail: 'Unstitched fabrics, sarees, panjabis & ready-to-wear',
     icon: Layers,
   },

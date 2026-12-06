@@ -1,10 +1,32 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  type Firestore,
+} from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+export const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
+
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+
+function createFirestoreClient(): Firestore {
+  try {
+    return initializeFirestore(
+      app,
+      { experimentalAutoDetectLongPolling: true },
+      FIRESTORE_DATABASE_ID
+    );
+  } catch {
+    return getFirestore(app, FIRESTORE_DATABASE_ID);
+  }
+}
+
+export const db = createFirestoreClient();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 
@@ -64,14 +86,62 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-async function testConnection() {
+export interface CloudConnectionStatus {
+  connected: boolean;
+  projectId: string;
+  databaseId: string;
+  hasSettingsDoc?: boolean;
+  error?: string;
+  checkedAt: string;
+}
+
+export async function verifyCloudDatabaseConnection(): Promise<CloudConnectionStatus> {
+  const checkedAt = new Date().toISOString();
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    const snap = await getDocFromServer(doc(db, 'storefront', 'settings'));
+    return {
+      connected: true,
+      projectId: FIREBASE_PROJECT_ID,
+      databaseId: FIRESTORE_DATABASE_ID,
+      hasSettingsDoc: snap.exists(),
+      checkedAt,
+    };
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+    const code =
+      error && typeof error === 'object' && 'code' in error
+        ? String((error as { code?: unknown }).code || '')
+        : '';
+    const message = error instanceof Error ? error.message : String(error);
+    const lower = message.toLowerCase();
+
+    // A live security-rule denial proves the remote Firestore server responded online
+    // (for instance before storefront/settings is first published).
+    if (
+      code === 'permission-denied' ||
+      lower.includes('permission-denied') ||
+      lower.includes('missing or insufficient permissions')
+    ) {
+      return {
+        connected: true,
+        projectId: FIREBASE_PROJECT_ID,
+        databaseId: FIRESTORE_DATABASE_ID,
+        hasSettingsDoc: false,
+        checkedAt,
+      };
     }
+
+    if (lower.includes('client is offline') || code === 'unavailable') {
+      console.error('Please check your Firebase configuration or network connection.');
+    }
+
+    return {
+      connected: false,
+      projectId: FIREBASE_PROJECT_ID,
+      databaseId: FIRESTORE_DATABASE_ID,
+      error: message,
+      checkedAt,
+    };
   }
 }
 
-void testConnection();
+void verifyCloudDatabaseConnection();
