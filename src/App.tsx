@@ -85,7 +85,9 @@ export default function App() {
     parsePathToRoute(window.location.pathname)
   );
   const [selectedCategory, setSelectedCategory] = useState<ProductCategory | 'all'>('all');
-  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [searchQuery, setSearchQuery] = useState<string>(() =>
+    typeof window === 'undefined' ? '' : new URLSearchParams(window.location.search).get('q')?.trim() ?? ''
+  );
   const [activeProduct, setActiveProduct] = useState<Product | null>(null);
   const [contactInitialSubject, setContactInitialSubject] = useState<string>('');
 

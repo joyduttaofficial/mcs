@@ -62,10 +62,40 @@
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
+        "@type": "Organization",
+        "@id": "https://modernclothstore.com/#organization",
+        "name": "Modern Cloth Store",
+        "alternateName": "মডার্ন ক্লথ স্টোর",
+        "url": "https://modernclothstore.com/",
+        "image": "https://modernclothstore.com/src/assets/images/hero_tailored_suit_1795888771973.jpg",
+        "description": "Family-run fabric and clothing store in Jashore, Bangladesh, since 1983: sarees, three piece, panjabi, suiting and shirting fabrics, ready-to-wear and bespoke tailoring.",
+        "foundingDate": "1983",
+        "founder": { "@type": "Person", "name": "Mr. Bishanatha Dutta" },
+        "email": "modernclothstore1983@gmail.com",
+        "telephone": "+8801711157698",
+        "address": {
+          "@type": "PostalAddress",
+          "streetAddress": "Haj Mohammed Mohosin Road (H. M. M. Road)",
+          "addressLocality": "Jashore",
+          "postalCode": "7400",
+          "addressRegion": "Khulna Division",
+          "addressCountry": "BD"
+        },
+        "sameAs": [
+          "https://www.facebook.com/ModernClothStoreOfficial",
+          "https://www.instagram.com/modernclothstoreofficial"
+        ],
+        "subOrganization": { "@id": "https://modernclothstore.com/#store" }
+      }
+    </script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
         "@graph": [
           {
-            "@type": "ClothingStore",
+            "@type": ["ClothingStore", "LocalBusiness"],
             "@id": "https://modernclothstore.com/#store",
+            "parentOrganization": { "@id": "https://modernclothstore.com/#organization" },
             "name": "Modern Cloth Store",
             "alternateName": ["মডার্ন ক্লথ স্টোর", "Modern Cloth Store Jashore", "Modern Cloth Store Jessore"],
             "sameAs": [
@@ -163,10 +193,29 @@
           <a href="/catalogue">Fabric Catalogue</a> ·
           <a href="/branches">Showrooms &amp; Branches</a> ·
           <a href="/about">Our Legacy</a> ·
-          <a href="/contact">Contact Us</a>
+          <a href="/contact">Contact Us</a> ·
+          <a href="/privacy">Privacy Policy</a> ·
+          <a href="/terms">Terms of Use</a>
         </nav>
+        <p>
+          Call <a href="tel:+8801711157698">+880 1711-157698</a> ·
+          WhatsApp <a href="https://wa.me/8801753503305">+880 1753-503305</a> ·
+          Email <a href="mailto:modernclothstore1983@gmail.com">modernclothstore1983@gmail.com</a>
+        </p>
+        <form
+          action="/shop"
+          method="get"
+          role="search"
+          toolname="search_products"
+          tooldescription="Search Modern Cloth Store's sarees, three piece sets, panjabis, suiting and shirting fabrics by keyword."
+        >
+          <label for="static-search">Search the collection</label>
+          <input id="static-search" type="search" name="q" placeholder="e.g. jamdani saree" toolparamdescription="Keywords to search for" />
+          <button type="submit">Search</button>
+        </form>
       </main>
     </div>
+    <script src="/webmcp.js" defer></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
