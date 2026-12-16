@@ -20,6 +20,8 @@ export type AppRoute =
   | 'catalogue'
   | 'about'
   | 'contact'
+  | 'privacy'
+  | 'terms'
   | 'admin';
 
 interface HeaderProps {

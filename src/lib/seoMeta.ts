@@ -16,6 +16,8 @@ export type SeoRoute =
   | 'about'
   | 'contact'
   | 'product'
+  | 'privacy'
+  | 'terms'
   | 'admin';
 
 export interface SeoProduct {
@@ -80,6 +82,18 @@ export function getSeoMeta(
         description:
           'Call or WhatsApp Modern Cloth Store, Jashore, for tailoring appointments, fabric prices, bridal sarees and bulk or corporate orders.',
       };
+    case 'privacy':
+      return {
+        title: `Privacy Policy | ${brand}`,
+        description:
+          'How Modern Cloth Store, Jashore, collects, uses and protects the information you share through inquiries, the newsletter and reviews.',
+      };
+    case 'terms':
+      return {
+        title: `Terms of Use | ${brand}`,
+        description:
+          'Terms for using the Modern Cloth Store website: a showcase of our Jashore showroom collections, inquiries, appointments and acceptable use.',
+      };
     case 'product':
       if (product) {
         const base = product.description?.trim()
@@ -120,6 +134,8 @@ export function routeFromPath(pathname: string): SeoRoute | null {
     ['/catalogue', 'catalogue'],
     ['/about', 'about'],
     ['/contact', 'contact'],
+    ['/privacy', 'privacy'],
+    ['/terms', 'terms'],
     ['/product', 'product'],
   ];
   for (const [prefix, route] of map) {

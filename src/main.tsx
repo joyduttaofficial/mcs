@@ -3,6 +3,9 @@ import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { AuthProvider } from './contexts/AuthContext.tsx';
 import './index.css';
+import { registerWebMcpTools } from './lib/webmcp';
+
+registerWebMcpTools();
 
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary>

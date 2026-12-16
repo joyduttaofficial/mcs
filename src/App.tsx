@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { Footer } from './components/Footer';
 import { Header, type AppRoute } from './components/Header';
 import { HomePage } from './components/HomePage';
+import { LegalPage } from './components/LegalPage';
 
 const AboutPage = lazy(() =>
   import('./components/AboutContactPages').then((m) => ({ default: m.AboutPage }))
@@ -73,6 +74,8 @@ function parsePathToRoute(pathname: string): AppRoute {
   if (pathname.startsWith('/catalogue')) return 'catalogue';
   if (pathname.startsWith('/about')) return 'about';
   if (pathname.startsWith('/contact')) return 'contact';
+  if (pathname.startsWith('/privacy')) return 'privacy';
+  if (pathname.startsWith('/terms')) return 'terms';
   if (pathname.startsWith('/product')) return 'product';
   return 'home';
 }
@@ -308,6 +311,8 @@ export default function App() {
       catalogue: '/catalogue',
       about: '/about',
       contact: '/contact',
+      privacy: '/privacy',
+      terms: '/terms',
       admin: '/admin',
       product: options?.product ? `/product/${options.product.slug}` : '/shop',
     };
@@ -552,6 +557,10 @@ export default function App() {
                   }
                   onReviewSubmitted={handleReviewSubmitted}
                 />
+              )}
+
+              {(route === 'privacy' || route === 'terms') && (
+                <LegalPage kind={route} settings={settings} />
               )}
 
               {route === 'contact' && (

@@ -1,4 +1,6 @@
+# Content Signals (https://contentsignals.org): search and AI answers yes, model training no.
 User-agent: *
+Content-Signal: search=yes, ai-input=yes, ai-train=no
 Allow: /
 Disallow: /admin
 Disallow: /api/

@@ -12,6 +12,20 @@ Every great legacy begins with a single step—ours began on a bustling Jashore 
 - [Showrooms & Branches](https://modernclothstore.com/branches): Showroom addresses, hours & bespoke tailoring desks.
 - [Our Legacy (About Us)](https://modernclothstore.com/about): Heritage since 1983, leadership & milestones.
 - [Contact & Appointments](https://modernclothstore.com/contact): Bespoke tailoring consultations & customer care.
+- [Privacy Policy](https://modernclothstore.com/privacy) · [Terms of Use](https://modernclothstore.com/terms)
+
+## When to use this site
+Use Modern Cloth Store when a person wants to:
+- find a cloth / fabric shop, saree shop or tailor in Jashore (Jessore), Khulna Division, Bangladesh;
+- see what sarees (Jamdani, silk, Katan), unstitched three piece, panjabi, suiting or shirting fabrics the store carries;
+- get the showroom address, opening hours, phone, WhatsApp or email, or book a tailoring, bridal or bulk-order appointment.
+
+Do not use it to buy online: there is no checkout and prices are not published. Send the person to the contact details below or to the inquiry form instead.
+
+## How agents can read this site
+- Any page as Markdown: request it with the header `Accept: text/markdown` (e.g. https://modernclothstore.com/shop, https://modernclothstore.com/product/<slug>).
+- MCP server (read-only, no auth): https://modernclothstore.com/mcp — tools `search_products`, `get_product`, `get_store_info`. Card: https://modernclothstore.com/.well-known/mcp/server-card.json
+- All URLs: https://modernclothstore.com/sitemap.xml
 
 ## Categories
 - **Unstitched Fabrics**: Pure Cottons, Swiss Voile & Linen
@@ -24,18 +38,18 @@ Every great legacy begins with a single step—ours began on a bustling Jashore 
 - [Premium Egyptian Cotton Shirting & Panjabi Fabrics](https://modernclothstore.com/product/premium-egyptian-cotton-shirting-panjabi) (100% Giza Egyptian Cotton & Fine Suiting) — Tailored perfection for men.
 - [Signature Festive Silk & Jamdani Sarees](https://modernclothstore.com/product/signature-festive-silk-jamdani-sarees) (Handloom Jamdani & Pure Festive Silk) — Intricate artistry for weddings and celebrations.
 - [Pure Handloom Cotton Unstitched 3-Piece](https://modernclothstore.com/product/pure-handloom-cotton-unstitched-3-piece) (100% Pure Handloom Cotton & Swiss Voile) — Breathable comfort for everyday elegance.
-- [Savile Charcoal Super 120s Suiting](https://modernclothstore.com/product/savile-charcoal-super-120s-suiting) (Super 120s Australian Merino Wool) — Unstitched Worsted Merino Suit Length (3.25m)
-- [Midnight Navy Double-Breasted Suiting](https://modernclothstore.com/product/midnight-navy-double-breasted-suiting) (85% Merino Wool, 15% Silk) — Ceremonial Wool-Silk Suit Length & Tailoring
-- [Bengal Stripe Egyptian Shirting](https://modernclothstore.com/product/bengal-stripe-egyptian-shirting) (100% 2-Ply Giza Cotton) — Unstitched Sky Blue Formal Shirting (1.60m)
-- [Oxford Royal Herringbone Shirting](https://modernclothstore.com/product/oxford-royal-herringbone-shirting) (100% Supima Twill Cotton) — Unstitched Textured White Shirting (1.60m)
-- [Unstructured Navy Travel Blazer](https://modernclothstore.com/product/unstructured-navy-travel-blazer) (Wool-Linen Hopsack Weave) — Breathable Hopsack Ready-to-Wear Jacket
 - [Tailored Sand Twill Chinos](https://modernclothstore.com/product/tailored-sand-twill-chinos) (98% Brushed Cotton Twill, 2% Elastane) — Mid-Rise Tapered Cotton Trousers
-- [Egyptian Cotton Dress Shirt](https://modernclothstore.com/product/egyptian-cotton-dress-shirt) (100% Giza Egyptian Cotton) — Double-Mercerized Ivory Poplin
-- [Slim Fit Denim Jeans](https://modernclothstore.com/product/slim-fit-denim-jeans) (12oz Cotton-Elastane Denim) — Stretch Selvedge Dark Indigo
+- [Unstructured Navy Travel Blazer](https://modernclothstore.com/product/unstructured-navy-travel-blazer) (Wool-Linen Hopsack Weave) — Breathable Hopsack Ready-to-Wear Jacket
+- [Oxford Royal Herringbone Shirting](https://modernclothstore.com/product/oxford-royal-herringbone-shirting) (100% Supima Twill Cotton) — Unstitched Textured White Shirting (1.60m)
+- [Bengal Stripe Egyptian Shirting](https://modernclothstore.com/product/bengal-stripe-egyptian-shirting) (100% 2-Ply Giza Cotton) — Unstitched Sky Blue Formal Shirting (1.60m)
+- [Midnight Navy Double-Breasted Suiting](https://modernclothstore.com/product/midnight-navy-double-breasted-suiting) (85% Merino Wool, 15% Silk) — Ceremonial Wool-Silk Suit Length & Tailoring
+- [Savile Charcoal Super 120s Suiting](https://modernclothstore.com/product/savile-charcoal-super-120s-suiting) (Super 120s Australian Merino Wool) — Unstitched Worsted Merino Suit Length (3.25m)
+- [Signature Oud Parfum](https://modernclothstore.com/product/signature-oud-parfum) (Extrait Eau de Parfum (100ml)) — Warm Cedar & Amber Eau de Parfum 100ml
+- [Combed Cotton Socks](https://modernclothstore.com/product/combed-cotton-socks) (82% Combed Cotton, 16% Polyamide, 2% Elastane) — Ribbed Executive Trio Pack
 
 ## Showroom Locations & Contact
-- **Modern Cloth Store — Jashore Flagship & Bespoke Atelier** (Jashore): H. M. M. Road, Jashore 7400, Bangladesh · Hours: Sat – Thu: 10:00 AM – 9:30 PM · Tel: +880 1711-157698
+- **Modern Cloth Store — Jashore Flagship & Bespoke Atelier** (Jashore): H.m.m  Road,  Jashore 7400, Bangladesh  · Hours: Sat – Thu: 10:00 AM – 9:30 PM  · Tel: +8801711-157698
 - **HQ Address:** Haj Mohammed Mohosin Road (H. M. M. Road), Jashore 7400, Khulna Division, Bangladesh
 - **Hours:** Saturday – Thursday: 10:00 AM – 10:00 PM
-- **Phone / WhatsApp:** +880 1711157698 / +880 1753503305
+- **Phone / WhatsApp:** +880 1711157698
 - **Email:** modernclothstore1983@gmail.com

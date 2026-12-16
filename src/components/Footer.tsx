@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useState, type FormEvent, type MouseEvent } from 'react';
 import { ArrowRight, Clock, Mail, MapPin, MessageCircle, Phone } from 'lucide-react';
 import { motion } from 'motion/react';
 import type { ProductCategory, SiteSettings } from '../types/store';
@@ -21,6 +21,12 @@ export function Footer({
   onOpenExchangePolicy,
   onOpenTrackOrder,
 }: FooterProps) {
+  // Real links (crawlable by search engines and agents); plain clicks stay in-app.
+  const linkClick = (e: MouseEvent<HTMLAnchorElement>, route: AppRoute) => {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    onNavigate(route);
+  };
   const [email, setEmail] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -140,13 +146,13 @@ export function Footer({
                 </button>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('about')}
-                  className="hover:text-white transition-colors text-left"
+                <a
+                  href="/about"
+                  onClick={(e) => linkClick(e, 'about')}
+                  className="hover:text-white transition-colors"
                 >
                   About Us
-                </button>
+                </a>
               </li>
               <li>
                 <button
@@ -167,13 +173,13 @@ export function Footer({
                 </button>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('contact')}
-                  className="hover:text-white transition-colors text-left"
+                <a
+                  href="/contact"
+                  onClick={(e) => linkClick(e, 'contact')}
+                  className="hover:text-white transition-colors"
                 >
                   Contact &amp; Location
-                </button>
+                </a>
               </li>
             </ul>
           </div>
@@ -212,6 +218,24 @@ export function Footer({
                 >
                   Return &amp; Exchange Policy
                 </button>
+              </li>
+              <li>
+                <a
+                  href="/privacy"
+                  onClick={(e) => linkClick(e, 'privacy')}
+                  className="hover:text-white transition-colors"
+                >
+                  Privacy Policy
+                </a>
+              </li>
+              <li>
+                <a
+                  href="/terms"
+                  onClick={(e) => linkClick(e, 'terms')}
+                  className="hover:text-white transition-colors"
+                >
+                  Terms of Use
+                </a>
               </li>
               {!settings.showcaseOnlyMode && (
                 <li>

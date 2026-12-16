@@ -55,6 +55,8 @@ import {
 } from './server/db.ts';
 import type { OrderStatus, ProductCategory, SiteSettings } from './src/types/store.ts';
 import { getSeoMeta, routeFromPath } from './src/lib/seoMeta.ts';
+import { notFoundMarkdown, pageMarkdown, wantsMarkdown } from './server/agentMarkdown.ts';
+import { mcpHandler, serverCard } from './server/mcp.ts';
 
 const ROOT_DIR = import.meta.dirname ?? path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(ROOT_DIR, '.env') });
@@ -1097,7 +1099,9 @@ async function startServer() {
     res.setHeader('Cache-Control', 'public, max-age=3600');
     res.send(
       [
+        '# Content Signals (https://contentsignals.org): search and AI answers yes, model training no.',
         'User-agent: *',
+        'Content-Signal: search=yes, ai-input=yes, ai-train=no',
         'Allow: /',
         'Disallow: /admin',
         'Disallow: /api/',
@@ -1152,6 +1156,8 @@ async function startServer() {
       { path: '/branches', changefreq: 'monthly', priority: '0.8' },
       { path: '/about', changefreq: 'monthly', priority: '0.7' },
       { path: '/contact', changefreq: 'monthly', priority: '0.7' },
+      { path: '/privacy', changefreq: 'yearly', priority: '0.3' },
+      { path: '/terms', changefreq: 'yearly', priority: '0.3' },
     ];
     const products = listProducts();
     const urls = [
@@ -1179,6 +1185,14 @@ async function startServer() {
     );
   });
 
+  // Read-only MCP endpoint for AI agents
+  app.all('/mcp', mcpHandler(resolveSiteOrigin));
+  app.get('/.well-known/mcp/server-card.json', (req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.json(serverCard(resolveSiteOrigin(req)));
+  });
+
   app.get('/llms.txt', (req, res) => {
     const origin = resolveSiteOrigin(req);
     const settings = getSiteSettings();
@@ -1201,6 +1215,20 @@ async function startServer() {
       `- [Showrooms & Branches](${origin}/branches): Showroom addresses, hours & bespoke tailoring desks.`,
       `- [Our Legacy (About Us)](${origin}/about): Heritage since 1983, leadership & milestones.`,
       `- [Contact & Appointments](${origin}/contact): Bespoke tailoring consultations & customer care.`,
+      `- [Privacy Policy](${origin}/privacy) · [Terms of Use](${origin}/terms)`,
+      '',
+      '## When to use this site',
+      `Use ${settings.brandName} when a person wants to:`,
+      '- find a cloth / fabric shop, saree shop or tailor in Jashore (Jessore), Khulna Division, Bangladesh;',
+      '- see what sarees (Jamdani, silk, Katan), unstitched three piece, panjabi, suiting or shirting fabrics the store carries;',
+      '- get the showroom address, opening hours, phone, WhatsApp or email, or book a tailoring, bridal or bulk-order appointment.',
+      '',
+      'Do not use it to buy online: there is no checkout and prices are not published. Send the person to the contact details below or to the inquiry form instead.',
+      '',
+      '## How agents can read this site',
+      `- Any page as Markdown: request it with the header \`Accept: text/markdown\` (e.g. ${origin}/shop, ${origin}/product/<slug>).`,
+      `- MCP server (read-only, no auth): ${origin}/mcp — tools \`search_products\`, \`get_product\`, \`get_store_info\`. Card: ${origin}/.well-known/mcp/server-card.json`,
+      `- All URLs: ${origin}/sitemap.xml`,
       '',
       '## Categories',
       ...categories.map((c) => `- **${c.name}**: ${c.subtitle || c.description || c.slug}`),
@@ -1272,6 +1300,27 @@ async function startServer() {
 
       const route = routeFromPath(cleanPath);
       let statusCode = route ? 200 : 404;
+
+      // Agents: same URL, Markdown representation (RFC 9110 content negotiation).
+      res.setHeader('Vary', 'Accept');
+      res.setHeader(
+        'Link',
+        [
+          `<${canonicalUrl}>; rel="alternate"; type="text/markdown"`,
+          `<${origin}/llms.txt>; rel="describedby"; type="text/plain"`,
+          `<${origin}/sitemap.xml>; rel="sitemap"; type="application/xml"`,
+          `<${origin}/.well-known/mcp/server-card.json>; rel="service-desc"; type="application/json"`,
+        ].join(', ')
+      );
+      if (wantsMarkdown(req)) {
+        const md = route && route !== 'admin' ? pageMarkdown(route, cleanPath, origin) : null;
+        res.setHeader('Cache-Control', 'no-cache');
+        res
+          .status(md ? 200 : 404)
+          .type('text/markdown; charset=utf-8')
+          .send(md ?? notFoundMarkdown(origin, cleanPath));
+        return;
+      }
       let { title, description } = getSeoMeta(route ?? 'home', brand);
       let extraJsonLd = '';
       const toLd = (obj: unknown) =>
