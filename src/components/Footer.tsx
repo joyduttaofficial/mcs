@@ -1,9 +1,24 @@
 import { useState, type FormEvent, type MouseEvent } from 'react';
-import { ArrowRight, Clock, Mail, MapPin, MessageCircle, Phone } from 'lucide-react';
+import {
+  ArrowRight,
+  Clock,
+  Facebook,
+  Instagram,
+  Mail,
+  MapPin,
+  MessageCircle,
+  Phone,
+} from 'lucide-react';
 import { motion } from 'motion/react';
 import type { ProductCategory, SiteSettings } from '../types/store';
 import { isJsonResponse } from '../services/cloudStorefront';
 import type { AppRoute } from './Header';
+
+// Official profiles; keep in sync with "sameAs" in index.html.
+const SOCIAL_LINKS = [
+  { label: 'Facebook', href: 'https://www.facebook.com/ModernClothStoreOfficial', Icon: Facebook },
+  { label: 'Instagram', href: 'https://www.instagram.com/modernclothstoreofficial', Icon: Instagram },
+];
 
 interface FooterProps {
   settings: SiteSettings;
@@ -96,6 +111,21 @@ export function Footer({
               <p className="text-sm text-neutral-300 mt-2.5 leading-relaxed">
                 {settings.tagline}
               </p>
+              <div className="flex items-center gap-2.5 mt-4">
+                {SOCIAL_LINKS.map(({ label, href, Icon }) => (
+                  <a
+                    key={label}
+                    href={href}
+                    target="_blank"
+                    rel="noopener noreferrer me"
+                    aria-label={`${settings.brandName} on ${label}`}
+                    title={label}
+                    className="w-9 h-9 flex items-center justify-center border border-neutral-700 text-neutral-300 hover:text-white hover:border-[#8B1E24] hover:bg-[#8B1E24] transition-colors"
+                  >
+                    <Icon className="w-4 h-4" />
+                  </a>
+                ))}
+              </div>
             </div>
 
             <button
